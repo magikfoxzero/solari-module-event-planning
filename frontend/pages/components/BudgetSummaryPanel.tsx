@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Wallet, TrendingUp, TrendingDown, ExternalLink, RefreshCw } from 'lucide-react';
 import { getBudget } from '@/modules/budgets/api';
@@ -13,7 +13,7 @@ export function BudgetSummaryPanel({ budgetId }: BudgetSummaryPanelProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchBudget = async (signal?: AbortSignal) => {
+  const fetchBudget = useCallback(async (signal?: AbortSignal) => {
     try {
       setLoading(true);
       setError(null);
@@ -34,18 +34,18 @@ export function BudgetSummaryPanel({ budgetId }: BudgetSummaryPanelProps) {
         setLoading(false);
       }
     }
-  };
+  }, [budgetId]);
 
   useEffect(() => {
     if (!budgetId) return;
 
     const abortController = new AbortController();
-    fetchBudget(abortController.signal);
+    void fetchBudget(abortController.signal); // catches its own errors
 
     return () => {
       abortController.abort();
     };
-  }, [budgetId]);
+  }, [budgetId, fetchBudget]);
 
   if (loading) {
     return (
@@ -69,7 +69,7 @@ export function BudgetSummaryPanel({ budgetId }: BudgetSummaryPanelProps) {
           <Wallet size={18} />
           <span className="text-sm">{error || 'Budget not found'}</span>
           <button
-            onClick={() => fetchBudget()}
+            onClick={() => void fetchBudget()}
             className="ml-auto p-1 hover:bg-space-700 rounded transition-colors"
             title="Retry"
           >

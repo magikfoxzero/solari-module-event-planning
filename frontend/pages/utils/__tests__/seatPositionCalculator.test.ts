@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { calculateSeatPositions, getPresetPosition } from '../seatPositionCalculator';
 import type { SeatTable, SeatAssignment } from '@/modules/event-planning/types';
+import { defined } from '@/test/defined';
 
 /**
  * Tests for seat position calculator utility.
@@ -9,6 +10,11 @@ import type { SeatTable, SeatAssignment } from '@/modules/event-planning/types';
  * for different table shapes (round, rectangular, square) and that
  * custom positions are properly handled.
  */
+
+/** `items[index]`, or a test failure naming the missing index. */
+function at<T>(items: readonly T[], index: number): T {
+  return defined(items[index], `position ${index}`);
+}
 
 // Helper to create a mock table
 function createMockTable(overrides: Partial<SeatTable> = {}): SeatTable {
@@ -81,9 +87,9 @@ describe('calculateSeatPositions', () => {
       const positions = calculateSeatPositions(table);
 
       // Seat 1 should be at top (x = center, y = negative relative to center)
-      expect(positions[0].seat_number).toBe(1);
-      expect(positions[0].x).toBeCloseTo(50, 0); // Center x
-      expect(positions[0].y).toBeLessThan(50); // Above center
+      expect(at(positions, 0).seat_number).toBe(1);
+      expect(at(positions, 0).x).toBeCloseTo(50, 0); // Center x
+      expect(at(positions, 0).y).toBeLessThan(50); // Above center
     });
 
     it('should distribute seats evenly around circumference', () => {
@@ -105,20 +111,20 @@ describe('calculateSeatPositions', () => {
       const centerY = 50;
 
       // Seat 1 (top): x = center, y < center
-      expect(positions[0].x).toBeCloseTo(centerX, 0);
-      expect(positions[0].y).toBeLessThan(centerY);
+      expect(at(positions, 0).x).toBeCloseTo(centerX, 0);
+      expect(at(positions, 0).y).toBeLessThan(centerY);
 
       // Seat 2 (right): x > center, y = center
-      expect(positions[1].x).toBeGreaterThan(centerX);
-      expect(positions[1].y).toBeCloseTo(centerY, 0);
+      expect(at(positions, 1).x).toBeGreaterThan(centerX);
+      expect(at(positions, 1).y).toBeCloseTo(centerY, 0);
 
       // Seat 3 (bottom): x = center, y > center
-      expect(positions[2].x).toBeCloseTo(centerX, 0);
-      expect(positions[2].y).toBeGreaterThan(centerY);
+      expect(at(positions, 2).x).toBeCloseTo(centerX, 0);
+      expect(at(positions, 2).y).toBeGreaterThan(centerY);
 
       // Seat 4 (left): x < center, y = center
-      expect(positions[3].x).toBeLessThan(centerX);
-      expect(positions[3].y).toBeCloseTo(centerY, 0);
+      expect(at(positions, 3).x).toBeLessThan(centerX);
+      expect(at(positions, 3).y).toBeCloseTo(centerY, 0);
     });
 
     it('should have unique positions for all seats', () => {
@@ -156,14 +162,14 @@ describe('calculateSeatPositions', () => {
       const positions = calculateSeatPositions(table);
 
       // First 3 seats on top (y = -offset)
-      expect(positions[0].y).toBeLessThan(0);
-      expect(positions[1].y).toBeLessThan(0);
-      expect(positions[2].y).toBeLessThan(0);
+      expect(at(positions, 0).y).toBeLessThan(0);
+      expect(at(positions, 1).y).toBeLessThan(0);
+      expect(at(positions, 2).y).toBeLessThan(0);
 
       // Last 3 seats on bottom (y = height + offset)
-      expect(positions[3].y).toBeGreaterThan(80);
-      expect(positions[4].y).toBeGreaterThan(80);
-      expect(positions[5].y).toBeGreaterThan(80);
+      expect(at(positions, 3).y).toBeGreaterThan(80);
+      expect(at(positions, 4).y).toBeGreaterThan(80);
+      expect(at(positions, 5).y).toBeGreaterThan(80);
     });
 
     it('should space seats evenly along each side', () => {
@@ -177,9 +183,9 @@ describe('calculateSeatPositions', () => {
 
       // 3 seats per side, spacing = 200 / 4 = 50
       // Positions: 50, 100, 150
-      expect(positions[0].x).toBeCloseTo(50, 0);
-      expect(positions[1].x).toBeCloseTo(100, 0);
-      expect(positions[2].x).toBeCloseTo(150, 0);
+      expect(at(positions, 0).x).toBeCloseTo(50, 0);
+      expect(at(positions, 1).x).toBeCloseTo(100, 0);
+      expect(at(positions, 2).x).toBeCloseTo(150, 0);
     });
   });
 
@@ -212,20 +218,20 @@ describe('calculateSeatPositions', () => {
       // Left side: x = -20 (-offset)
 
       // First 2 on top (y = -20)
-      expect(positions[0].y).toBe(-20);
-      expect(positions[1].y).toBe(-20);
+      expect(at(positions, 0).y).toBe(-20);
+      expect(at(positions, 1).y).toBe(-20);
 
       // Next 2 on right (x = 120)
-      expect(positions[2].x).toBe(120);
-      expect(positions[3].x).toBe(120);
+      expect(at(positions, 2).x).toBe(120);
+      expect(at(positions, 3).x).toBe(120);
 
       // Next 2 on bottom (y = 120)
-      expect(positions[4].y).toBe(120);
-      expect(positions[5].y).toBe(120);
+      expect(at(positions, 4).y).toBe(120);
+      expect(at(positions, 5).y).toBe(120);
 
       // Last 2 on left (x = -20)
-      expect(positions[6].x).toBe(-20);
-      expect(positions[7].x).toBe(-20);
+      expect(at(positions, 6).x).toBe(-20);
+      expect(at(positions, 7).x).toBe(-20);
     });
   });
 
@@ -245,9 +251,9 @@ describe('calculateSeatPositions', () => {
 
       const positions = calculateSeatPositions(table);
 
-      expect(positions[0].assignment).not.toBeNull();
-      expect(positions[0].assignment?.guest_name).toBe('John Doe');
-      expect(positions[0].assignment?.rsvp_status).toBe('confirmed');
+      expect(at(positions, 0).assignment).not.toBeNull();
+      expect(at(positions, 0).assignment?.guest_name).toBe('John Doe');
+      expect(at(positions, 0).assignment?.rsvp_status).toBe('confirmed');
     });
 
     it('should use preset position when not custom', () => {
@@ -269,8 +275,8 @@ describe('calculateSeatPositions', () => {
       const positions = calculateSeatPositions(table);
 
       // Should use calculated preset position
-      expect(positions[0].is_custom).toBe(false);
-      expect(positions[0].x).toBeCloseTo(50, 0); // Center for top position
+      expect(at(positions, 0).is_custom).toBe(false);
+      expect(at(positions, 0).x).toBeCloseTo(50, 0); // Center for top position
     });
 
     it('should use custom position when set', () => {
@@ -289,9 +295,9 @@ describe('calculateSeatPositions', () => {
 
       const positions = calculateSeatPositions(table);
 
-      expect(positions[0].is_custom).toBe(true);
-      expect(positions[0].x).toBe(75.5);
-      expect(positions[0].y).toBe(25.5);
+      expect(at(positions, 0).is_custom).toBe(true);
+      expect(at(positions, 0).x).toBe(75.5);
+      expect(at(positions, 0).y).toBe(25.5);
     });
 
     it('should mark empty seats as not custom', () => {
@@ -320,7 +326,7 @@ describe('calculateSeatPositions', () => {
       const positions = calculateSeatPositions(table);
 
       expect(positions).toHaveLength(1);
-      expect(positions[0].seat_number).toBe(1);
+      expect(at(positions, 0).seat_number).toBe(1);
     });
 
     it('should default to round table for unknown type', () => {
@@ -335,7 +341,7 @@ describe('calculateSeatPositions', () => {
 
       // Should behave like round table
       expect(positions).toHaveLength(4);
-      expect(positions[0].x).toBeCloseTo(50, 0); // Top position
+      expect(at(positions, 0).x).toBeCloseTo(50, 0); // Top position
     });
 
     it('should handle large capacity', () => {
@@ -424,20 +430,20 @@ describe('position calculation accuracy', () => {
     // Radius = min(100, 100) / 2 + 20 = 70
     // Center = (50, 50)
     // Seat 1 at -90 degrees (top): (50, 50 - 70) = (50, -20)
-    expect(positions[0].x).toBeCloseTo(50, 1);
-    expect(positions[0].y).toBeCloseTo(-20, 1);
+    expect(at(positions, 0).x).toBeCloseTo(50, 1);
+    expect(at(positions, 0).y).toBeCloseTo(-20, 1);
 
     // Seat 2 at 0 degrees (right): (50 + 70, 50) = (120, 50)
-    expect(positions[1].x).toBeCloseTo(120, 1);
-    expect(positions[1].y).toBeCloseTo(50, 1);
+    expect(at(positions, 1).x).toBeCloseTo(120, 1);
+    expect(at(positions, 1).y).toBeCloseTo(50, 1);
 
     // Seat 3 at 90 degrees (bottom): (50, 50 + 70) = (50, 120)
-    expect(positions[2].x).toBeCloseTo(50, 1);
-    expect(positions[2].y).toBeCloseTo(120, 1);
+    expect(at(positions, 2).x).toBeCloseTo(50, 1);
+    expect(at(positions, 2).y).toBeCloseTo(120, 1);
 
     // Seat 4 at 180 degrees (left): (50 - 70, 50) = (-20, 50)
-    expect(positions[3].x).toBeCloseTo(-20, 1);
-    expect(positions[3].y).toBeCloseTo(50, 1);
+    expect(at(positions, 3).x).toBeCloseTo(-20, 1);
+    expect(at(positions, 3).y).toBeCloseTo(50, 1);
   });
 
   it('should match backend calculations for rectangular table', () => {
@@ -454,9 +460,9 @@ describe('position calculation accuracy', () => {
     // Top row: y = -20, x = 66.67, 133.33
     // Bottom row: y = 100, x = 66.67, 133.33
 
-    expect(positions[0].y).toBe(-20);
-    expect(positions[1].y).toBe(-20);
-    expect(positions[2].y).toBe(100);
-    expect(positions[3].y).toBe(100);
+    expect(at(positions, 0).y).toBe(-20);
+    expect(at(positions, 1).y).toBe(-20);
+    expect(at(positions, 2).y).toBe(100);
+    expect(at(positions, 3).y).toBe(100);
   });
 });

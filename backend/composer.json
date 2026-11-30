@@ -6,7 +6,11 @@
     "require": {
         "php": "^8.2",
         "newsolari/core": "^1.0 || @dev",
-        "newsolari/identity": "^1.0 || @dev"
+        "newsolari/identity": "^1.0 || @dev",
+        "newsolari/budgets": "^1.0 || @dev",
+        "newsolari/events": "^1.0 || @dev",
+        "newsolari/files": "^1.0 || @dev",
+        "newsolari/people": "^1.0 || @dev"
     },
     "autoload": {
         "psr-4": {

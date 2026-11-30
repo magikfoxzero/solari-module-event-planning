@@ -3,6 +3,7 @@
 namespace NewSolari\EventPlanning\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
+use NewSolari\EventPlanning\Models\SeatPlan;
 
 class UpdateSeatPlanRequest extends FormRequest
 {
@@ -11,6 +12,9 @@ class UpdateSeatPlanRequest extends FormRequest
         return true;
     }
 
+    /**
+     * @return array<string, string|list<string|\Illuminate\Contracts\Validation\ValidationRule>>
+     */
     public function rules(): array
     {
         return [
@@ -18,7 +22,11 @@ class UpdateSeatPlanRequest extends FormRequest
             'description' => 'nullable|string',
             'layout_type' => 'nullable|string|in:banquet,theater,classroom,conference,custom',
             'canvas_state' => 'nullable|array',
-            'floor_plan_image_id' => 'nullable|string|max:36',
+            // a file the caller can read (showSeatPlan returns the file row; see LinkedRecordRules)
+            'floor_plan_image_id' => ['nullable', 'string', 'max:36', ...LinkedRecordRules::unlessUnchanged(
+                $this->input('floor_plan_image_id'),
+                SeatPlan::where('record_id', (string) $this->route('planId'))->value('floor_plan_image_id'),
+                LinkedRecordRules::file(LinkedRecordRules::user($this), LinkedRecordRules::planPartition($this)))],
         ];
     }
 }

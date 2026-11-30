@@ -2,6 +2,9 @@ import { useState, useEffect } from 'react';
 import { X, Wallet } from 'lucide-react';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
 import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/utils/errorUtils';
+import { toDateInput } from '@/utils/datetimeLocal';
+import { DATETIME_LOCAL_INPUT_MAX } from '@/utils/dateInputLimits';
 import { listBudgets } from '@/modules/budgets/api';
 import type { Budget } from '@/modules/budgets/types';
 import type { EventPlan, EventPlanCreateInput, EventPlanStatus, ViewType, EventType } from '@/modules/event-planning/types';
@@ -44,15 +47,31 @@ const VIEW_OPTIONS: { value: ViewType; label: string }[] = [
   { value: 'timeline', label: 'Timeline' },
 ];
 
-// Convert datetime string to YYYY-MM-DDTHH:MM format for HTML datetime-local input
-const formatDateTimeForInput = (dateString: string | null | undefined): string => {
-  if (!dateString) return '';
+// A plan stores start_date + start_time (end_date + end_time) as the wall-clock time of its own
+// timezone (EventPlan.timezone) — "15:00 at the venue" — not as an instant, so the
+// datetime-local inputs show and send that wall-clock as written, with no conversion.
+// The form used to send event_date / event_end_date, which the API has never had (dropped),
+// and read them back through toISOString().slice(0, 16), which shows UTC as local time.
+
+// start_date comes back as '2026-12-01' (older responses: midnight UTC, '2026-12-01T00:00:00.000000Z'):
+// the date is the text, not new Date() of it (the evening before west of UTC). A plan without a
+// time shows midnight.
+const toPlanDateTime = (date: string | null | undefined, time: string | null | undefined): string => {
+  const day = toDateInput(date);
+  return day ? `${day}T${(time || '00:00').slice(0, 5)}` : '';
+};
+
+// datetime-local value -> the API's date + time ('' clears both)
+const fromPlanDateTime = (value: string): { date: string | null; time: string | null } => {
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(value);
+  return match ? { date: match[1] ?? null, time: match[2] ?? null } : { date: null, time: null };
+};
+
+const viewerTimezone = (): string | undefined => {
   try {
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return '';
-    return date.toISOString().slice(0, 16);
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
   } catch {
-    return '';
+    return undefined;
   }
 };
 
@@ -65,21 +84,26 @@ export function EventPlanFormModal({
   const [isSaving, setIsSaving] = useState(false);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [budgetsLoading, setBudgetsLoading] = useState(true);
+  // why the budget list is empty, shown under the select (it read "No budget selected" as if
+  // there were no budgets)
+  const [budgetsError, setBudgetsError] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     title: '',
     description: '',
     event_type: 'other' as EventType,
     status: 'draft' as EventPlanStatus,
-    event_date: '',
-    event_end_date: '',
+    starts_at: '', // datetime-local, the plan's wall-clock
+    ends_at: '',
     venue: '',
-    expected_attendees: '',
+    expected_guests: '', // the API's field (the form used expected_attendees, which it drops)
     default_view: 'canvas' as ViewType,
     budget_id: '',
   });
 
   const [errors, setErrors] = useState<FormErrors>({});
+  // what the inputs showed when the plan was loaded: unchanged dates are not resent
+  const [loadedDates, setLoadedDates] = useState({ starts_at: '', ends_at: '' });
 
   // Fetch available budgets
   useEffect(() => {
@@ -93,7 +117,7 @@ export function EventPlanFormModal({
         }
       } catch (error) {
         if (isMounted) {
-          console.error('Failed to fetch budgets:', error);
+          setBudgetsError(getErrorMessage(error, 'Failed to load budgets'));
         }
       } finally {
         if (isMounted) {
@@ -101,7 +125,7 @@ export function EventPlanFormModal({
         }
       }
     };
-    fetchBudgets();
+    void fetchBudgets(); // catches its own errors
     return () => {
       isMounted = false;
     };
@@ -109,15 +133,19 @@ export function EventPlanFormModal({
 
   useEffect(() => {
     if (eventPlan) {
+      const dates = {
+        starts_at: toPlanDateTime(eventPlan.start_date, eventPlan.start_time),
+        ends_at: toPlanDateTime(eventPlan.end_date, eventPlan.end_time),
+      };
+      setLoadedDates(dates);
       setFormData({
         title: eventPlan.title || '',
         description: eventPlan.description || '',
         event_type: eventPlan.event_type ?? 'other',
         status: eventPlan.status ?? 'draft',
-        event_date: formatDateTimeForInput(eventPlan.event_date),
-        event_end_date: formatDateTimeForInput(eventPlan.event_end_date),
+        ...dates,
         venue: eventPlan.venue || '',
-        expected_attendees: eventPlan.expected_attendees?.toString() || '',
+        expected_guests: eventPlan.expected_guests?.toString() || '',
         default_view: eventPlan.default_view ?? 'canvas',
         budget_id: eventPlan.budget_id || '',
       });
@@ -156,17 +184,40 @@ export function EventPlanFormModal({
     setIsSaving(true);
     try {
       // Build the submit data
+      // Dates the user didn't touch are left out, so a plan's stored date + time (and a
+      // missing time) survive an edit of something else.
+      const dates: Partial<EventPlanCreateInput> = {};
+      if (formData.starts_at !== loadedDates.starts_at) {
+        const { date, time } = fromPlanDateTime(formData.starts_at);
+        dates.start_date = date;
+        dates.start_time = time;
+      }
+      if (formData.ends_at !== loadedDates.ends_at) {
+        const { date, time } = fromPlanDateTime(formData.ends_at);
+        dates.end_date = date;
+        dates.end_time = time;
+      }
+      if (!eventPlan) {
+        // a new plan's times are the creator's wall-clock (the API defaults to UTC); an
+        // existing plan keeps its timezone, which the inputs are shown in
+        dates.timezone = viewerTimezone();
+      }
+
+      // An emptied field is sent as null on edit: axios drops undefined and the API keeps a
+      // missing field, so a cleared description / venue / guest count / budget came back
+      // (all four are `nullable` in the update rules and stored as sent). A new plan leaves
+      // them out.
+      const cleared = eventPlan ? null : undefined;
       const submitData: EventPlanCreateInput = {
         title: formData.title,
-        description: formData.description || undefined,
+        description: formData.description || cleared,
         event_type: formData.event_type,
         status: formData.status,
-        event_date: formData.event_date || undefined,
-        event_end_date: formData.event_end_date || undefined,
-        venue: formData.venue || undefined,
-        expected_attendees: formData.expected_attendees ? parseInt(formData.expected_attendees) : undefined,
+        ...dates,
+        venue: formData.venue || cleared,
+        expected_guests: formData.expected_guests ? parseInt(formData.expected_guests) : cleared,
         default_view: formData.default_view,
-        budget_id: formData.budget_id || undefined,
+        budget_id: formData.budget_id || cleared,
       };
 
       let result;
@@ -186,9 +237,9 @@ export function EventPlanFormModal({
       } else {
         throw new Error('Operation failed');
       }
-    } catch {
-      console.error('Failed to save event plan');
-      toast.error('Failed to save event plan. Please try again.');
+    } catch (err) {
+      // the server's reason (a 422 names the field); the dialog stays open with the input
+      toast.error('Failed to save event plan', getErrorMessage(err, 'Please try again.'));
     } finally {
       setIsSaving(false);
     }
@@ -218,7 +269,7 @@ export function EventPlanFormModal({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-6">
           {/* Title */}
           <div>
             <label className="block text-sm font-medium text-space-200 mb-2">
@@ -298,8 +349,9 @@ export function EventPlanFormModal({
               </label>
               <input
                 type="datetime-local"
-                name="event_date"
-                value={formData.event_date}
+                max={DATETIME_LOCAL_INPUT_MAX}
+                name="starts_at"
+                value={formData.starts_at}
                 onChange={handleChange}
                 className="input-space w-full"
               />
@@ -310,12 +362,18 @@ export function EventPlanFormModal({
               </label>
               <input
                 type="datetime-local"
-                name="event_end_date"
-                value={formData.event_end_date}
+                max={DATETIME_LOCAL_INPUT_MAX}
+                name="ends_at"
+                value={formData.ends_at}
                 onChange={handleChange}
                 className="input-space w-full"
               />
             </div>
+            {eventPlan?.timezone && eventPlan.timezone !== viewerTimezone() && (
+              <p className="col-span-2 text-xs text-space-400 -mt-2">
+                Times are in the plan's timezone ({eventPlan.timezone}).
+              </p>
+            )}
           </div>
 
           {/* Venue */}
@@ -357,9 +415,13 @@ export function EventPlanFormModal({
                 </option>
               ))}
             </select>
-            <p className="text-xs text-space-400 mt-1">
-              Link this event to a budget to track expenses
-            </p>
+            {budgetsError ? (
+              <p className="text-xs text-red-400 mt-1">{budgetsError}</p>
+            ) : (
+              <p className="text-xs text-space-400 mt-1">
+                Link this event to a budget to track expenses
+              </p>
+            )}
           </div>
 
           {/* Expected Attendees and Default View Row */}
@@ -370,8 +432,8 @@ export function EventPlanFormModal({
               </label>
               <input
                 type="number"
-                name="expected_attendees"
-                value={formData.expected_attendees}
+                name="expected_guests"
+                value={formData.expected_guests}
                 onChange={handleChange}
                 min="0"
                 className="input-space w-full"

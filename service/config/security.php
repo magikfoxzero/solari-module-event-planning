@@ -73,7 +73,7 @@ return [
     |
     | Routes that should allow enhanced HTML including images. These routes
     | bypass the standard sanitization and use a more permissive set of
-    | allowed tags and attributes (including img with data: URLs).
+    | allowed tags (including img with data: URLs).
     |
     */
 
@@ -88,24 +88,8 @@ return [
         'img', 's', 'span', 'div',
     ],
 
-    'enhanced_allowed_attributes' => [
-        'a' => ['href', 'title', 'target', 'rel'],
-        'img' => ['src', 'alt', 'title', 'class', 'width', 'data-size'],
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Allowed HTML Attributes
-    |--------------------------------------------------------------------------
-    |
-    | Attributes that are permitted on specific HTML tags. Attributes not
-    | listed here will be stripped from the tag.
-    |
-    */
-
-    'allowed_attributes' => [
-        'a' => ['href', 'title'],
-    ],
+    // Attributes per tag are not configurable: SecurityMiddleware::buildHtmlPurifierAllowedString()
+    // holds the one reviewed allowlist.
 
     /*
     |--------------------------------------------------------------------------
@@ -117,7 +101,9 @@ return [
     |
     */
 
-    'max_request_size' => env('SECURITY_MAX_REQUEST_SIZE', 2147483648), // 2GB default
+    // bytes, an int (env() gives the digits as text). Not a whole number: false, which
+    // SecurityMiddleware refuses (a misconfiguration, loud) - never 0, which means no limit
+    'max_request_size' => filter_var(env('SECURITY_MAX_REQUEST_SIZE', 2147483648), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]), // 2GB default
 
     /*
     |--------------------------------------------------------------------------

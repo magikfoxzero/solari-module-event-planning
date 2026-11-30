@@ -3,6 +3,7 @@
 namespace NewSolari\EventPlanning\Models;
 
 use NewSolari\Core\Entity\BaseEntity;
+use NewSolari\Core\Support\ArrayShape;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -84,6 +85,8 @@ class SeatTable extends BaseEntity
 
     /**
      * Get the seat plan that owns this table.
+     *
+     * @return BelongsTo<SeatPlan, $this>
      */
     public function seatPlan(): BelongsTo
     {
@@ -92,6 +95,8 @@ class SeatTable extends BaseEntity
 
     /**
      * Get the seat assignments for this table.
+     *
+     * @return HasMany<SeatAssignment, $this>
      */
     public function assignments(): HasMany
     {
@@ -141,17 +146,19 @@ class SeatTable extends BaseEntity
 
     /**
      * Get assigned guests.
+     *
+     * @return array<int, array{seat_number: int, name: string, rsvp_status: string|null, checked_in: bool}>
      */
     public function getAssignedGuestsAttribute(): array
     {
-        return $this->assignments->map(function ($assignment) {
+        return $this->assignments->map(function (SeatAssignment $assignment) {
             return [
                 'seat_number' => $assignment->seat_number,
                 'name' => $assignment->display_name,
                 'rsvp_status' => $assignment->rsvp_status,
                 'checked_in' => $assignment->checked_in,
             ];
-        })->toArray();
+        })->all(); // the arrays as built (toArray() is typed mixed for them)
     }
 
     /**
@@ -197,12 +204,19 @@ class SeatTable extends BaseEntity
     }
 
     /**
-     * Get custom position for a seat number, if set.
+     * Get custom position for a seat number, if set: the {x, y} setSeatPosition() stores (our
+     * data, so a malformed one is a logged 500).
+     *
+     * @return array{x: float, y: float}|null
      */
     public function getCustomSeatPosition(int $seatNumber): ?array
     {
-        $positions = $this->custom_seat_positions ?? [];
-        return $positions[(string) $seatNumber] ?? null;
+        $position = ArrayShape::objectOrNull($this->custom_seat_positions ?? [], $seatNumber);
+        if ($position === null) {
+            return null;
+        }
+
+        return ['x' => ArrayShape::number($position, 'x'), 'y' => ArrayShape::number($position, 'y')];
     }
 
     /**

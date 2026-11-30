@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { Mock } from 'vitest';
+import type { ComponentProps } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { SeatVisualizer, SeatLegend } from '../SeatVisualizer';
 import type { SeatTable, SeatAssignment } from '@/modules/event-planning/types';
 
 // Helper to create a mock table
 function createMockTable(overrides: Partial<SeatTable> = {}): SeatTable {
+  const capacity = overrides.capacity ?? 4;
+  const assignedCount = overrides.assigned_count ?? overrides.assignments?.length ?? 0;
   return {
     record_id: 'table-test-001',
     partition_id: 'partition-test-001',
@@ -12,14 +16,17 @@ function createMockTable(overrides: Partial<SeatTable> = {}): SeatTable {
     name: 'Test Table',
     table_number: 1,
     table_type: 'round',
-    capacity: 4,
+    capacity,
     width: 100,
     height: 100,
     x: 0,
     y: 0,
     rotation: 0,
     color: '#8B4513',
-    assigned_count: 0,
+    custom_seat_positions: null,
+    notes: null,
+    assigned_count: assignedCount,
+    available_seats: capacity - assignedCount,
     created_at: '2024-01-01T00:00:00Z',
     updated_at: '2024-01-01T00:00:00Z',
     ...overrides,
@@ -52,13 +59,15 @@ function createMockAssignment(overrides: Partial<SeatAssignment> = {}): SeatAssi
   };
 }
 
+type SeatVisualizerProps = ComponentProps<typeof SeatVisualizer>;
+
 describe('SeatVisualizer', () => {
-  let mockOnSeatDragEnd: ReturnType<typeof vi.fn>;
-  let mockOnSeatClick: ReturnType<typeof vi.fn>;
+  let mockOnSeatDragEnd: Mock<SeatVisualizerProps['onSeatDragEnd']>;
+  let mockOnSeatClick: Mock<SeatVisualizerProps['onSeatClick']>;
 
   beforeEach(() => {
-    mockOnSeatDragEnd = vi.fn();
-    mockOnSeatClick = vi.fn();
+    mockOnSeatDragEnd = vi.fn<SeatVisualizerProps['onSeatDragEnd']>();
+    mockOnSeatClick = vi.fn<SeatVisualizerProps['onSeatClick']>();
   });
 
   it('should render correct number of seats based on table capacity', () => {

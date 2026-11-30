@@ -2,8 +2,11 @@
 
 use Illuminate\Support\Facades\Route;
 use NewSolari\EventPlanning\Controllers\EventPlanningController;
+use NewSolari\EventPlanning\Http\Middleware\RequireEventPlanWriteAccess;
 
-Route::middleware(['auth.api', 'module.enabled:event-plans', 'partition.app:event-planning-meta-app'])
+// module.enabled: the module's id, EventPlanningModule::getId() (it was "event-plans", so
+// MODULE_EVENT_PLANNING_ENABLED=false left these routes up; verification/bin/check_app_ids.py)
+Route::middleware(['auth.api', 'module.enabled:event-planning', 'partition.app:event-planning-meta-app'])
     ->prefix('api/event-plans')
     ->group(function () {
         Route::middleware(['permission:event-planning.read'])->group(function () {
@@ -16,7 +19,9 @@ Route::middleware(['auth.api', 'module.enabled:event-plans', 'partition.app:even
             Route::get('/{id}/calendar', [EventPlanningController::class, 'calendar']);
             Route::get('/{id}/calendar/day/{date}', [EventPlanningController::class, 'calendarDay']);
             Route::get('/{id}/calendar/week/{date}', [EventPlanningController::class, 'calendarWeek']);
-            Route::get('/{id}/calendar/month/{year}/{month}', [EventPlanningController::class, 'calendarMonth']);
+            // digits only: calendarMonth() takes ints, and a string there was a TypeError (500)
+            Route::get('/{id}/calendar/month/{year}/{month}', [EventPlanningController::class, 'calendarMonth'])
+                ->whereNumber(['year', 'month']);
             // Recurring patterns (read)
             Route::get('/{id}/recurring-patterns', [EventPlanningController::class, 'listRecurringPatterns']);
             Route::get('/{id}/recurring-patterns/{patternId}/preview', [EventPlanningController::class, 'previewPattern']);
@@ -29,7 +34,13 @@ Route::middleware(['auth.api', 'module.enabled:event-plans', 'partition.app:even
             Route::post('/', [EventPlanningController::class, 'store']);
         });
         Route::middleware(['permission:event-planning.update'])->group(function () {
+            // The plan itself: owner or admin only (EventPlanningController::canWriteEventPlan)
             Route::put('/{id}', [EventPlanningController::class, 'update']);
+            Route::get('/{id}/seat-plans/{planId}/tables/{tableId}/seats', [EventPlanningController::class, 'getTableWithSeats']);
+        });
+        // The plan's contents: write access to the plan (owner, admin, write share) — reading it
+        // (public, read share) is not enough. Every write route on /{id}/… belongs in here.
+        Route::middleware(['permission:event-planning.update', RequireEventPlanWriteAccess::class])->group(function () {
             // Node operations
             Route::post('/{id}/nodes', [EventPlanningController::class, 'storeNode']);
             // API-MED-NEW-007: Bulk endpoints use idempotency middleware for retry safety
@@ -72,7 +83,6 @@ Route::middleware(['auth.api', 'module.enabled:event-plans', 'partition.app:even
             // Seat position operations (assignment-based - for assigned seats)
             Route::put('/{id}/seat-plans/{planId}/assignments/{assignmentId}/position', [EventPlanningController::class, 'updateSeatPosition']);
             Route::post('/{id}/seat-plans/{planId}/assignments/{assignmentId}/reset-position', [EventPlanningController::class, 'resetSeatPosition']);
-            Route::get('/{id}/seat-plans/{planId}/tables/{tableId}/seats', [EventPlanningController::class, 'getTableWithSeats']);
             Route::post('/{id}/seat-plans/{planId}/tables/{tableId}/apply-preset', [EventPlanningController::class, 'applyPresetPositions']);
 
             // Table seat position operations (for any seat - assigned or unassigned)

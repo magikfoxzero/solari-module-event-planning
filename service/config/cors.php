@@ -57,8 +57,11 @@ return [
         'Retry-After',
     ],
 
-    'supports_credentials' => env('CORS_SUPPORTS_CREDENTIALS', false),
+    // env() gives a bool for true/false and the text as written otherwise ("1", "on"):
+    // read as a boolean here, the way CorsMiddleware reads it
+    'supports_credentials' => filter_var(env('CORS_SUPPORTS_CREDENTIALS', false), FILTER_VALIDATE_BOOLEAN),
 
-    'max_age' => env('CORS_MAX_AGE', 86400),
+    // seconds, an int (env() gives the digits as text); not a whole number: the default
+    'max_age' => filter_var(env('CORS_MAX_AGE', 86400), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'default' => 86400]]),
 
 ];

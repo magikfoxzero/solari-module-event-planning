@@ -89,6 +89,8 @@ class EventPlanConnection extends BaseEntity
 
     /**
      * Get the parent event plan
+     *
+     * @return BelongsTo<EventPlan, $this>
      */
     public function eventPlan(): BelongsTo
     {
@@ -97,6 +99,8 @@ class EventPlanConnection extends BaseEntity
 
     /**
      * Get source node
+     *
+     * @return BelongsTo<EventPlanNode, $this>
      */
     public function fromNode(): BelongsTo
     {
@@ -105,6 +109,8 @@ class EventPlanConnection extends BaseEntity
 
     /**
      * Get target node
+     *
+     * @return BelongsTo<EventPlanNode, $this>
      */
     public function toNode(): BelongsTo
     {
@@ -113,6 +119,8 @@ class EventPlanConnection extends BaseEntity
 
     /**
      * Get visual properties attribute
+     *
+     * @return array{style: string|null, path_type: string|null, color: string|null, thickness: float, arrow_type: string|null, from_side: string|null, to_side: string|null}
      */
     public function getVisualPropertiesAttribute(): array
     {

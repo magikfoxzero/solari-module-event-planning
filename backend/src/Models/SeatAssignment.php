@@ -68,6 +68,8 @@ class SeatAssignment extends BaseEntity
 
     /**
      * Get the table that owns this assignment.
+     *
+     * @return BelongsTo<SeatTable, $this>
      */
     public function seatTable(): BelongsTo
     {
@@ -76,6 +78,8 @@ class SeatAssignment extends BaseEntity
 
     /**
      * Get the linked person.
+     *
+     * @return BelongsTo<\NewSolari\People\Models\Person, $this>
      */
     public function person(): BelongsTo
     {
@@ -87,14 +91,12 @@ class SeatAssignment extends BaseEntity
      */
     public function getDisplayNameAttribute(): string
     {
-        if ($this->person_id && $this->relationLoaded('person') && $this->person) {
-            return $this->person->display_name ?? $this->person->first_name . ' ' . $this->person->last_name;
-        }
-
+        // Person has no display_name (no column, no accessor): `$person->display_name ?? ...`
+        // always fell through to the first and last name
         if ($this->person_id) {
-            $person = $this->person;
+            $person = $this->person; // loaded here when it is not yet
             if ($person) {
-                return $person->display_name ?? $person->first_name . ' ' . $person->last_name;
+                return $person->first_name . ' ' . $person->last_name;
             }
         }
 
@@ -102,14 +104,16 @@ class SeatAssignment extends BaseEntity
     }
 
     /**
-     * Get email (either from person or guest_email).
+     * Get email (either from person or guest_email): a person's primary email. People keep their
+     * addresses in person_emails; `$person->email` read a column people does not have, so this
+     * was null for every seated person (PHPStan level 5, 2026-11-29).
      */
     public function getEmailAttribute(): ?string
     {
         if ($this->person_id) {
             $person = $this->person;
             if ($person) {
-                return $person->email;
+                return $person->getPrimaryEmail()?->email_address;
             }
         }
 

@@ -16,13 +16,21 @@ class EventPlanningModule implements ModuleInterface
     public function enable(): void {}
     public function disable(): void {}
 
+    /** @return array<string, string> module id => version constraint */
     public function getDependencies(): array { return ['core' => '>=1.0.0']; }
+
+    /** @return array<string, string> module id => version constraint */
     public function getOptionalDependencies(): array { return []; }
+
     public function getServiceContract(): ?string { return null; }
 
+    /** @return array<mixed>|null the "frontend" section of module.json (decoded JSON) */
     public function getFrontendManifest(): ?array
     {
-        $manifest = json_decode(file_get_contents(__DIR__ . '/../module.json'), true);
-        return $manifest['frontend'] ?? null;
+        $json = file_get_contents(__DIR__ . '/../module.json');
+        $manifest = $json === false ? null : json_decode($json, true);
+        $frontend = is_array($manifest) ? ($manifest['frontend'] ?? null) : null;
+
+        return is_array($frontend) ? $frontend : null;
     }
 }

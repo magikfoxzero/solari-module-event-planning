@@ -52,6 +52,8 @@ class SeatPlan extends BaseEntity
 
     /**
      * Get the event plan that owns this seat plan.
+     *
+     * @return BelongsTo<EventPlan, $this>
      */
     public function eventPlan(): BelongsTo
     {
@@ -60,6 +62,8 @@ class SeatPlan extends BaseEntity
 
     /**
      * Get the tables in this seat plan.
+     *
+     * @return HasMany<SeatTable, $this>
      */
     public function tables(): HasMany
     {
@@ -68,6 +72,8 @@ class SeatPlan extends BaseEntity
 
     /**
      * Get all assignments through tables.
+     *
+     * @return HasManyThrough<SeatAssignment, SeatTable, $this>
      */
     public function assignments(): HasManyThrough
     {
@@ -83,6 +89,8 @@ class SeatPlan extends BaseEntity
 
     /**
      * Get the floor plan image file.
+     *
+     * @return BelongsTo<\NewSolari\Files\Models\File, $this>
      */
     public function floorPlanImage(): BelongsTo
     {
@@ -94,7 +102,8 @@ class SeatPlan extends BaseEntity
      */
     public function getTotalCapacityAttribute(): int
     {
-        return $this->tables->sum('capacity');
+        // Collection::sum() is untyped; capacity is an integer column (cast 'integer')
+        return array_sum($this->tables->map(fn (SeatTable $table): int => $table->capacity)->all());
     }
 
     /**
@@ -139,6 +148,8 @@ class SeatPlan extends BaseEntity
 
     /**
      * Update canvas state.
+     *
+     * @param array<string, mixed> $state
      */
     public function updateCanvasState(array $state): void
     {

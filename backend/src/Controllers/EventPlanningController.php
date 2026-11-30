@@ -5,6 +5,11 @@ namespace NewSolari\EventPlanning\Controllers;
 use NewSolari\Core\Http\BaseController;
 use NewSolari\Core\Http\Traits\RelationshipControllerTrait;
 use NewSolari\Core\Contracts\IdentityUserContract;
+use NewSolari\Core\Security\RecordAccess;
+use NewSolari\Core\Support\ArrayShape;
+use NewSolari\Core\Support\DataOrigin;
+use NewSolari\Core\Support\MalformedDataException;
+use NewSolari\Core\Support\WallClock;
 use NewSolari\EventPlanning\Models\EventPlan;
 use NewSolari\EventPlanning\Models\EventPlanNode;
 use NewSolari\EventPlanning\Models\EventPlanConnection;
@@ -13,6 +18,8 @@ use NewSolari\EventPlanning\Models\RecurringEventPattern;
 use NewSolari\EventPlanning\Models\SeatPlan;
 use NewSolari\EventPlanning\Models\SeatTable;
 use NewSolari\EventPlanning\Models\SeatAssignment;
+use NewSolari\EventPlanning\Requests\DateOrder;
+use NewSolari\EventPlanning\Requests\LinkedRecordRules;
 use NewSolari\EventPlanning\Requests\StoreEventPlanRequest;
 use NewSolari\EventPlanning\Requests\StoreNodeRequest;
 use NewSolari\EventPlanning\Requests\StoreConnectionRequest;
@@ -27,12 +34,17 @@ use NewSolari\EventPlanning\Services\CalendarService;
 use NewSolari\EventPlanning\Services\EventInstanceGeneratorService;
 use NewSolari\EventPlanning\Services\SeatPlanLayoutService;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Auth\Access\AuthorizationException;
 
 class EventPlanningController extends BaseController
 {
@@ -44,42 +56,62 @@ class EventPlanningController extends BaseController
     public function index(Request $request): JsonResponse
     {
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
+
+            // The filters are client input: ?search[]=x reached escapeLikePattern() and
+            // ?sort_dir[]=x strtolower() as arrays (TypeErrors, 500s), ?from_date[]=x whereDate()
+            // (EventPlanListFiltersTest). An empty filter is no filter.
+            $request->validate([
+                'status' => 'nullable|string|max:50',
+                'event_type' => 'nullable|string|max:50',
+                'from_date' => 'nullable|date',
+                'to_date' => 'nullable|date',
+                'search' => 'nullable|string|max:255',
+                'sort_by' => 'nullable|string',
+                'sort_dir' => 'nullable|string',
+            ]);
+            // core's rule: 20 a page when absent, at most 100 (`integer|min:1` took a JSON true as 1)
+            $perPage = \NewSolari\Core\Support\Pagination::perPage($request, 20, 100);
 
             $query = EventPlan::with(['budget', 'creator']);
 
             // System admins see all; others are filtered by partition and access control
-            if (!$user->is_system_user) {
+            if (!$user->isSystemUser()) {
                 $query->where('partition_id', $partitionId);
                 $this->applyAccessControl($query, $user, $partitionId);
             }
 
             // Status filter
-            if ($request->has('status') && $request->status !== 'all') {
-                $query->where('status', $request->status);
+            $status = $request->string('status')->toString();
+            if ($status !== '' && $status !== 'all') {
+                $query->where('status', $status);
             }
 
             // Event type filter
-            if ($request->has('event_type')) {
-                $query->where('event_type', $request->event_type);
+            $eventType = $request->string('event_type')->toString();
+            if ($eventType !== '') {
+                $query->where('event_type', $eventType);
             }
 
             // Date range filter
-            if ($request->has('from_date')) {
-                $query->whereDate('start_date', '>=', $request->from_date);
+            $fromDate = $request->date('from_date');
+            if ($fromDate !== null) {
+                $query->whereDate('start_date', '>=', $fromDate);
             }
-            if ($request->has('to_date')) {
-                $query->whereDate('start_date', '<=', $request->to_date);
+            $toDate = $request->date('to_date');
+            if ($toDate !== null) {
+                $query->whereDate('start_date', '<=', $toDate);
             }
 
             // Search - escape LIKE wildcards to prevent pattern injection
-            if ($request->has('search') && $request->search) {
-                $search = $this->escapeLikePattern($request->search);
+            $search = $request->string('search')->toString();
+            if ($search !== '') {
+                $search = $this->escapeLikePattern($search);
                 $query->where(function ($q) use ($search) {
                     $q->where('title', 'like', "%{$search}%")
                       ->orWhere('description', 'like', "%{$search}%")
@@ -92,13 +124,11 @@ class EventPlanningController extends BaseController
                 'start_date', 'end_date', 'title', 'status', 'event_type',
                 'expected_guests', 'created_at', 'updated_at'
             ];
-            $sortBy = $request->get('sort_by', 'start_date');
-            $sortBy = in_array($sortBy, $allowedSortColumns) ? $sortBy : 'start_date';
-            $sortDir = strtolower($request->get('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+            $sortBy = $request->string('sort_by', 'start_date')->toString();
+            $sortBy = in_array($sortBy, $allowedSortColumns, true) ? $sortBy : 'start_date';
+            $sortDir = strtolower($request->string('sort_dir', 'desc')->toString()) === 'asc' ? 'asc' : 'desc';
             $query->orderBy($sortBy, $sortDir);
 
-            // Pagination
-            $perPage = min($request->get('per_page', 20), 100);
             $eventPlans = $query->paginate($perPage);
 
             return $this->successResponse([
@@ -110,6 +140,10 @@ class EventPlanningController extends BaseController
                     'last_page' => $eventPlans->lastPage(),
                 ],
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to list event plans', [
                 'error' => $e->getMessage(),
@@ -126,10 +160,10 @@ class EventPlanningController extends BaseController
     {
         $user = null;
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
             $data = $request->validated();
@@ -147,18 +181,23 @@ class EventPlanningController extends BaseController
                 'end_time' => $data['end_time'] ?? null,
                 'timezone' => $data['timezone'] ?? 'UTC',
                 'venue_place_id' => $data['venue_place_id'] ?? null,
+                'venue' => $data['venue'] ?? null,
                 'organizer_entity_id' => $data['organizer_entity_id'] ?? null,
                 'expected_guests' => $data['expected_guests'] ?? 0,
                 'budget_id' => $data['budget_id'] ?? null,
                 'default_view' => $data['default_view'] ?? 'calendar',
                 'is_public' => $data['is_public'] ?? false,
                 'notes' => $data['notes'] ?? null,
-                'created_by' => $user->record_id,
+                'created_by' => $user->getRecordId(),
             ]);
 
             $eventPlan->load(['budget', 'creator']);
 
             return $this->successResponse(['event_plan' => $eventPlan], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to create event plan', [
                 'error' => $e->getMessage(),
@@ -174,10 +213,10 @@ class EventPlanningController extends BaseController
     public function show(Request $request, string $id): JsonResponse
     {
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
@@ -186,7 +225,7 @@ class EventPlanningController extends BaseController
                 ->where('record_id', $id);
 
             // System admins see all; others are filtered by partition
-            if (!$user->is_system_user) {
+            if (!$user->isSystemUser()) {
                 $query->where('partition_id', $partitionId);
             }
 
@@ -197,11 +236,15 @@ class EventPlanningController extends BaseController
             }
 
             // Check user-level access control - system admins bypass this
-            if (!$user->is_system_user && !$this->canAccessEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
+            if (!$user->isSystemUser() && !$this->canAccessEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
             return $this->successResponse(['event_plan' => $eventPlan]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get event plan', [
                 'event_plan_id' => $id,
@@ -218,17 +261,17 @@ class EventPlanningController extends BaseController
     {
         $user = null;
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
             // Build query - system admins can access any event plan
             $query = EventPlan::where('record_id', $id);
             // System admins see all; others are filtered by partition
-            if (!$user->is_system_user) {
+            if (!$user->isSystemUser()) {
                 $query->where('partition_id', $partitionId);
             }
 
@@ -239,35 +282,53 @@ class EventPlanningController extends BaseController
             }
 
             // Check write access (must be creator or admin) - system admins bypass this
-            if (!$user->is_system_user && !$this->canWriteEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
+            if (!$user->isSystemUser() && !$this->canWriteEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $validated = $request->validate([
+            // the end is checked against the start the plan will have, not only one sent with it
+            // (the SPA sends only changed dates): DateOrder. A JSON list body has no fields: 422.
+            $input = ArrayShape::asObject($request->all(), DataOrigin::Input);
+            $validated = validator($input, [
                 'title' => 'sometimes|string|max:255',
                 'description' => 'nullable|string',
                 'event_type' => 'nullable|string|max:50',
-                'status' => 'sometimes|in:planning,confirmed,in_progress,completed,cancelled',
-                'start_date' => 'nullable|date',
-                'end_date' => 'nullable|date|after_or_equal:start_date',
+                // the same lists as store (StoreEventPlanRequest) and the SPA
+                'status' => 'sometimes|in:'.implode(',', array_keys(EventPlan::STATUSES)),
+                // calendar dates, 'YYYY-MM-DD' only: `date` alone takes 20261210 (strtotime), which
+                // the model's date cast stores as a UNIX timestamp, 1970-08-23 (2026-11-29)
+                'start_date' => 'nullable|date|date_format:Y-m-d',
+                'end_date' => 'nullable|date|date_format:Y-m-d',
                 'start_time' => 'nullable|date_format:H:i',
                 'end_time' => 'nullable|date_format:H:i',
-                'timezone' => 'nullable|string|max:50',
+                // a zone name PHP knows, as store takes (any text was taken until 2026-11-30)
+                'timezone' => 'nullable|string|'.WallClock::ZONE_RULE,
                 'venue_place_id' => 'nullable|string|max:36',
+                'venue' => 'nullable|string|max:255',
                 'organizer_entity_id' => 'nullable|string|max:36',
                 'expected_guests' => 'nullable|integer|min:0',
-                'budget_id' => 'nullable|string|exists:budgets,record_id',
-                'default_view' => 'sometimes|in:calendar,seats,canvas',
+                // a budget the caller can read, in the plan's partition (see LinkedRecordRules)
+                'budget_id' => ['nullable', 'string', 'max:36', ...LinkedRecordRules::unlessUnchanged(
+                    $request->input('budget_id'), $eventPlan->budget_id,
+                    LinkedRecordRules::budget($user, $eventPlan->partition_id))],
+                'default_view' => 'sometimes|in:'.implode(',', EventPlan::DEFAULT_VIEWS),
                 'is_public' => 'sometimes|boolean',
                 'notes' => 'nullable|string',
                 'canvas_state' => 'nullable|array',
-            ]);
+            ])->after(fn ($validator) => DateOrder::check($validator, $input, $eventPlan->only(['start_date', 'end_date', 'start_time', 'end_time'])))
+                ->validate();
 
-            $validated['updated_by'] = $user->record_id;
+            // validated() is keyed by the rules' attribute names (Validator::validate() is typed `array`)
+            $validated = ArrayShape::asObject($validated, DataOrigin::Input);
+            $validated['updated_by'] = $user->getRecordId();
             $eventPlan->update($validated);
             $eventPlan->load(['budget', 'creator']);
 
             return $this->successResponse(['event_plan' => $eventPlan]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update event plan', [
                 'event_plan_id' => $id,
@@ -279,22 +340,30 @@ class EventPlanningController extends BaseController
     }
 
     /**
-     * Delete an event plan (soft delete)
+     * Delete an event plan (soft delete), with its patterns' generated events that have not
+     * started yet.
+     *
+     * The rule of destroyRecurringPattern(): the plan's delete cascades to its patterns
+     * ($cascadeOnDelete), but that cascade is a soft delete of the pattern rows only, so every
+     * event the patterns had generated stayed on the calendar for good. Each pattern's events
+     * that have not started, in the plan's timezone, go with the plan now; the ones that have
+     * started (attendance, history) stay. One transaction: the plan does not go without them,
+     * nor they without it.
      */
     public function destroy(Request $request, string $id): JsonResponse
     {
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
             // Build query - system admins can access any event plan
             $query = EventPlan::where('record_id', $id);
             // System admins see all; others are filtered by partition
-            if (!$user->is_system_user) {
+            if (!$user->isSystemUser()) {
                 $query->where('partition_id', $partitionId);
             }
 
@@ -305,13 +374,32 @@ class EventPlanningController extends BaseController
             }
 
             // Check write access (must be creator or admin) - system admins bypass this
-            if (!$user->is_system_user && !$this->canWriteEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
+            if (!$user->isSystemUser() && !$this->canWriteEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $eventPlan->delete();
+            $deletedBy = $user->getRecordId();
+            $deletedEvents = DB::transaction(function () use ($eventPlan, $deletedBy): int {
+                $generator = new EventInstanceGeneratorService();
+                $deleted = 0;
+                foreach ($eventPlan->recurringPatterns()->get() as $pattern) {
+                    // this plan's timezone (EventPlan::timezoneName()), not a reload per pattern
+                    $pattern->setRelation('eventPlan', $eventPlan);
+                    $deleted += $generator->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
+                }
+                $eventPlan->delete(); // and, by its cascade, the patterns
 
-            return $this->successResponse(['message' => 'Event plan deleted successfully']);
+                return $deleted;
+            });
+
+            return $this->successResponse([
+                'message' => 'Event plan deleted successfully',
+                'deleted_events_count' => $deletedEvents,
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete event plan', [
                 'event_plan_id' => $id,
@@ -328,14 +416,17 @@ class EventPlanningController extends BaseController
     public function search(Request $request): JsonResponse
     {
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
-            $search = $request->get('q', '');
+            $search = $this->searchTermFrom($request); // ?q[]=x was a TypeError (500)
+            if ($search instanceof JsonResponse) {
+                return $search;
+            }
             if (strlen($search) < 2) {
                 return $this->successResponse(['event_plans' => []]);
             }
@@ -347,7 +438,7 @@ class EventPlanningController extends BaseController
                 });
 
             // System admins see all; others are filtered by partition and access control
-            if (!$user->is_system_user) {
+            if (!$user->isSystemUser()) {
                 $query->where('partition_id', $partitionId);
                 $this->applyAccessControl($query, $user, $partitionId);
             }
@@ -355,6 +446,10 @@ class EventPlanningController extends BaseController
             $eventPlans = $query->limit(20)->get();
 
             return $this->successResponse(['event_plans' => $eventPlans]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to search event plans', [
                 'error' => $e->getMessage(),
@@ -369,10 +464,10 @@ class EventPlanningController extends BaseController
     public function statistics(Request $request): JsonResponse
     {
         try {
-            $partitionId = $request->header('X-Partition-ID');
+            $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->is_system_user) {
+            if (!$partitionId && !$user->isSystemUser()) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
@@ -381,7 +476,7 @@ class EventPlanningController extends BaseController
                 $query = EventPlan::query();
 
                 // System admins see all; others are filtered by partition and access control
-                if (!$user->is_system_user) {
+                if (!$user->isSystemUser()) {
                     $query->where('partition_id', $partitionId);
                     $this->applyAccessControl($query, $user, $partitionId);
                 }
@@ -425,6 +520,10 @@ class EventPlanningController extends BaseController
             ];
 
             return $this->successResponse($stats);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get event plan statistics', [
                 'error' => $e->getMessage(),
@@ -451,16 +550,20 @@ class EventPlanningController extends BaseController
             $validated = $request->validate([
                 'start_date' => 'required|date',
                 'end_date' => 'required|date|after_or_equal:start_date',
-                'entity_types' => 'nullable|array',
+                'entity_types' => 'nullable|list',
                 'entity_types.*' => 'string',
             ]);
 
-            $calendarService = new CalendarService();
+            // the plan's dates: a plain date is that date in the plan's timezone, an instant
+            // ('...T03:00:00Z') the date the plan's zone shows then; getEventsForDateRange() takes
+            // them as whole days (a time of day dropped that day's occurrences, 2026-11-30)
+            $zone = $eventPlan->timezoneName();
+            $calendarService = $this->calendarFor($request); // leaves out linked records the caller cannot read
             $events = $calendarService->getEventsForDateRange(
                 $eventPlan,
-                Carbon::parse($validated['start_date']),
-                Carbon::parse($validated['end_date']),
-                $validated['entity_types'] ?? []
+                Carbon::parse($request->string('start_date')->toString(), $zone)->setTimezone($zone),
+                Carbon::parse($request->string('end_date')->toString(), $zone)->setTimezone($zone),
+                isset($validated['entity_types']) ? ArrayShape::stringList($validated, 'entity_types', DataOrigin::Input) : []
             );
 
             return $this->successResponse([
@@ -468,6 +571,10 @@ class EventPlanningController extends BaseController
                 'start_date' => $validated['start_date'],
                 'end_date' => $validated['end_date'],
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get calendar events', [
                 'event_plan_id' => $id,
@@ -478,23 +585,50 @@ class EventPlanningController extends BaseController
     }
 
     /**
+     * The path's {date} as a calendar date (Y-m-d, no rollover: 2026-02-30 is none), or null. The
+     * day and week views parsed it with Carbon::parse() inside their catch-all, so a segment that
+     * is no date answered 500.
+     */
+    private static function calendarDate(string $date): ?Carbon
+    {
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            return null;
+        }
+        try {
+            $day = Carbon::createFromFormat('!Y-m-d', $date);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $day instanceof Carbon && $day->format('Y-m-d') === $date ? $day : null;
+    }
+
+    /**
      * Get calendar day view
      */
     public function calendarDay(Request $request, string $id, string $date): JsonResponse
     {
+        if (self::calendarDate($date) === null) {
+            return $this->errorResponse('Invalid date: expected YYYY-MM-DD', 422);
+        }
+
         try {
             $eventPlan = $this->getEventPlanWithPartition($request, $id);
             if (!$eventPlan) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $calendarService = new CalendarService();
+            $calendarService = $this->calendarFor($request); // leaves out linked records the caller cannot read
             $events = $calendarService->getDayEvents($eventPlan, Carbon::parse($date));
 
             return $this->successResponse([
                 'date' => $date,
                 'events' => $events,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get calendar day', [
                 'event_plan_id' => $id,
@@ -510,13 +644,17 @@ class EventPlanningController extends BaseController
      */
     public function calendarWeek(Request $request, string $id, string $date): JsonResponse
     {
+        if (self::calendarDate($date) === null) {
+            return $this->errorResponse('Invalid date: expected YYYY-MM-DD', 422);
+        }
+
         try {
             $eventPlan = $this->getEventPlanWithPartition($request, $id);
             if (!$eventPlan) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $calendarService = new CalendarService();
+            $calendarService = $this->calendarFor($request); // leaves out linked records the caller cannot read
             $events = $calendarService->getWeekEvents($eventPlan, Carbon::parse($date));
 
             $weekStart = Carbon::parse($date)->startOfWeek();
@@ -527,6 +665,10 @@ class EventPlanningController extends BaseController
                 'week_end' => $weekEnd->toDateString(),
                 'events' => $events,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get calendar week', [
                 'event_plan_id' => $id,
@@ -542,16 +684,25 @@ class EventPlanningController extends BaseController
      */
     public function calendarMonth(Request $request, string $id, int $year, int $month): JsonResponse
     {
+        // Carbon rolls month 13 over into the next year instead of failing
+        if ($month < 1 || $month > 12 || $year < 1900 || $year > 2200) {
+            return $this->errorResponse('Invalid year or month', 422);
+        }
+
         try {
             $eventPlan = $this->getEventPlanWithPartition($request, $id);
             if (!$eventPlan) {
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $calendarService = new CalendarService();
+            $calendarService = $this->calendarFor($request); // leaves out linked records the caller cannot read
             $calendarData = $calendarService->getMonthCalendarData($eventPlan, $year, $month);
 
             return $this->successResponse($calendarData);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get calendar month', [
                 'event_plan_id' => $id,
@@ -585,6 +736,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'patterns' => $patterns,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to list recurring patterns', [
                 'event_plan_id' => $id,
@@ -628,6 +783,10 @@ class EventPlanningController extends BaseController
                 'pattern' => $pattern,
                 'message' => 'Recurring pattern created successfully',
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to create recurring pattern', [
                 'event_plan_id' => $id,
@@ -656,27 +815,52 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Recurring pattern not found', 404);
             }
 
-            $validated = $request->validate([
+            // end_date against the start_date the pattern will have (DateOrder), not only one sent with it
+            $input = ArrayShape::asObject($request->all(), DataOrigin::Input);
+            $validated = validator($input, [
                 'name' => 'sometimes|string|max:255',
                 'recurrence_type' => 'sometimes|string|in:none,daily,weekly,monthly,yearly,custom',
                 'interval_value' => 'sometimes|integer|min:1|max:365',
                 'days_of_week' => 'nullable|array',
                 'days_of_week.*' => 'integer|min:0|max:6',
-                'day_of_month' => 'nullable|integer|min:1|max:31',
-                'week_of_month' => 'nullable|integer|min:1|max:5',
+                'day_of_month' => RecurringEventPattern::DAY_OF_MONTH_RULE, // never with a week_of_month
+                'week_of_month' => RecurringEventPattern::WEEK_OF_MONTH_RULE, // 1-5, -1: the last
                 'month_of_year' => 'nullable|integer|min:1|max:12',
-                'start_date' => 'sometimes|date',
-                'end_date' => 'nullable|date|after_or_equal:start_date',
+                // 'YYYY-MM-DD' only, as update(): a number passes `date` and is stored as 1970
+                'start_date' => 'sometimes|date|date_format:Y-m-d',
+                'end_date' => 'nullable|date|date_format:Y-m-d',
                 'max_occurrences' => 'nullable|integer|min:1|max:365',
-                'event_template' => 'nullable|array',
-            ]);
+                // the template's keys and types, as on create (it took any array: unknown keys
+                // and a non-text title or unparsable time were stored and broke the expansion)
+                ...StoreRecurringPatternRequest::EVENT_TEMPLATE_RULES,
+            ], [...StoreRecurringPatternRequest::EVENT_TEMPLATE_MESSAGES, 'day_of_month.prohibits' => RecurringEventPattern::DAY_AND_WEEK_OF_MONTH_MESSAGE])
+                ->after(fn ($validator) => DateOrder::check($validator, $input, $pattern->only(['start_date', 'end_date']), withTimes: false))
+                // day_of_month and week_of_month as the pattern will have them (a field sent, else
+                // the stored one), by the same rule: a week_of_month sent to a day_of_month
+                // pattern is refused unless day_of_month is cleared with it
+                ->after(function (\Illuminate\Validation\Validator $validator) use ($input, $pattern): void {
+                    $will = [
+                        'day_of_month' => array_key_exists('day_of_month', $input) ? $input['day_of_month'] : $pattern->day_of_month,
+                        'week_of_month' => array_key_exists('week_of_month', $input) ? $input['week_of_month'] : $pattern->week_of_month,
+                    ];
+                    if (! $validator->errors()->has('day_of_month')
+                        && validator($will, ['day_of_month' => RecurringEventPattern::DAY_OF_MONTH_RULE])->fails()) {
+                        $validator->errors()->add('day_of_month', RecurringEventPattern::DAY_AND_WEEK_OF_MONTH_MESSAGE);
+                    }
+                })
+                ->validate();
 
-            $pattern->update($validated);
+            // validated() is keyed by the rules' attribute names (Validator::validate() is typed `array`)
+            $pattern->update(ArrayShape::asObject($validated, DataOrigin::Input));
 
             return $this->successResponse([
                 'pattern' => $pattern,
                 'message' => 'Recurring pattern updated successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update recurring pattern', [
                 'event_plan_id' => $id,
@@ -688,7 +872,13 @@ class EventPlanningController extends BaseController
     }
 
     /**
-     * Delete a recurring pattern
+     * Delete a recurring pattern, with its generated events that have not started yet.
+     *
+     * The events that have started stay: they may carry attendance or history (decided
+     * 2026-11-29). Until then only the pattern was deleted and nothing ever deleted its generated
+     * events, so they stayed on the calendar for good. Who may delete the pattern (the route's
+     * event-planning.update permission and RequireEventPlanWriteAccess, then the plan lookup
+     * here) is who removes its events: a refused request reaches none of this.
      */
     public function destroyRecurringPattern(Request $request, string $id, string $patternId): JsonResponse
     {
@@ -706,11 +896,23 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Recurring pattern not found', 404);
             }
 
-            $pattern->delete();
+            $deletedBy = $this->getAuthenticatedUser($request)->getRecordId();
+            // one transaction: the pattern does not go without its future events, nor they without it
+            $deletedEvents = DB::transaction(function () use ($pattern, $deletedBy): int {
+                $deleted = (new EventInstanceGeneratorService())->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
+                $pattern->delete();
+
+                return $deleted;
+            });
 
             return $this->successResponse([
                 'message' => 'Recurring pattern deleted successfully',
+                'deleted_events_count' => $deletedEvents,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete recurring pattern', [
                 'event_plan_id' => $id,
@@ -740,22 +942,27 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Recurring pattern not found', 404);
             }
 
-            $validated = $request->validate([
-                'limit' => 'sometimes|integer|min:1|max:50',
+            $request->validate([
                 'start_from' => 'nullable|date',
             ]);
+            // core's rule: 10 when absent, at most 50 (`integer|min:1|max:50` took a JSON true as 1)
+            $limit = \NewSolari\Core\Support\Pagination::perPage($request, 10, 50, 'limit');
 
             $generatorService = new EventInstanceGeneratorService();
             $instances = $generatorService->previewInstances(
                 $pattern,
-                $validated['limit'] ?? 10,
-                isset($validated['start_from']) ? Carbon::parse($validated['start_from']) : null
+                $limit,
+                $request->date('start_from')
             );
 
             return $this->successResponse([
                 'pattern' => $pattern,
                 'instances' => $instances,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to preview pattern instances', [
                 'event_plan_id' => $id,
@@ -785,18 +992,19 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Recurring pattern not found', 404);
             }
 
-            $validated = $request->validate([
-                'limit' => 'sometimes|integer|min:1|max:50',
+            $request->validate([
                 'start_from' => 'nullable|date',
                 'add_to_canvas' => 'sometimes|boolean',
             ]);
+            // core's rule: 10 when absent, at most 50 (`integer|min:1|max:50` took a JSON true as 1)
+            $limit = \NewSolari\Core\Support\Pagination::perPage($request, 10, 50, 'limit');
 
             $generatorService = new EventInstanceGeneratorService();
             $events = $generatorService->generateFromPattern(
                 $pattern,
-                $validated['limit'] ?? 10,
-                isset($validated['start_from']) ? Carbon::parse($validated['start_from']) : null,
-                $validated['add_to_canvas'] ?? true
+                $limit,
+                $request->date('start_from'),
+                $request->boolean('add_to_canvas', true)
             );
 
             return $this->successResponse([
@@ -805,6 +1013,10 @@ class EventPlanningController extends BaseController
                 'events' => $events,
                 'message' => count($events) . ' events generated successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to generate events from pattern', [
                 'event_plan_id' => $id,
@@ -838,6 +1050,10 @@ class EventPlanningController extends BaseController
             ];
 
             return $this->successResponse($data);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get graph data', [
                 'event_plan_id' => $id,
@@ -863,11 +1079,19 @@ class EventPlanningController extends BaseController
             }
 
             $data = $request->validated();
+            $entityType = $request->safe()->string('entity_type')->toString(); // required strings (StoreNodeRequest)
+            $entityId = $request->safe()->string('entity_id')->toString();
+
+            // The linked record must exist in the plan's partition and be readable by the caller;
+            // a node for a random id or another tenant's record was accepted (201).
+            if (! $this->canLinkEntity($entityType, $entityId, $eventPlan->partition_id, $this->getAuthenticatedUser($request))) {
+                return $this->errorResponse('Entity not found', 404);
+            }
 
             // Check if entity already exists
             $existing = EventPlanNode::where('event_plan_id', $eventPlanId)
-                ->where('entity_type', $data['entity_type'])
-                ->where('entity_id', $data['entity_id'])
+                ->where('entity_type', $entityType)
+                ->where('entity_id', $entityId)
                 ->first();
 
             if ($existing) {
@@ -878,8 +1102,8 @@ class EventPlanningController extends BaseController
                 'record_id' => Str::uuid()->toString(),
                 'partition_id' => $eventPlan->partition_id,
                 'event_plan_id' => $eventPlanId,
-                'entity_type' => $data['entity_type'],
-                'entity_id' => $data['entity_id'],
+                'entity_type' => $entityType,
+                'entity_id' => $entityId,
                 'x' => $data['x'] ?? 100,
                 'y' => $data['y'] ?? 100,
                 'width' => $data['width'] ?? 200,
@@ -893,6 +1117,10 @@ class EventPlanningController extends BaseController
             ]);
 
             return $this->successResponse(['node' => $node], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to add node', [
                 'event_plan_id' => $eventPlanId,
@@ -937,6 +1165,10 @@ class EventPlanningController extends BaseController
             $node->update($validated);
 
             return $this->successResponse(['node' => $node]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update node', [
                 'event_plan_id' => $eventPlanId,
@@ -977,6 +1209,10 @@ class EventPlanningController extends BaseController
             $node->delete();
 
             return $this->successResponse(['message' => 'Node deleted successfully']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete node', [
                 'event_plan_id' => $eventPlanId,
@@ -999,12 +1235,30 @@ class EventPlanningController extends BaseController
             }
 
             $validated = $request->validate([
-                'nodes' => 'required|array|min:1|max:100',
+                'nodes' => 'required|list|min:1|max:100',
                 'nodes.*.entity_type' => 'required|string|in:person,place,event,note,task,file,entity,inventory_object,budget,invoice,tag,hypothesis,motive',
                 'nodes.*.entity_id' => 'required|string|max:36',
                 'nodes.*.x' => 'sometimes|numeric',
                 'nodes.*.y' => 'sometimes|numeric',
             ]);
+            $nodes = [];
+            foreach (ArrayShape::objectList($validated, 'nodes', DataOrigin::Input) as $i => $nodeData) {
+                $nodes[] = [
+                    'entity_type' => ArrayShape::string($nodeData, 'entity_type', DataOrigin::Input),
+                    'entity_id' => ArrayShape::string($nodeData, 'entity_id', DataOrigin::Input),
+                    'x' => $nodeData['x'] ?? null,
+                    'y' => $nodeData['y'] ?? null,
+                ];
+            }
+
+            // Same rule as storeNode: every record must exist in the plan's partition and be
+            // readable by the caller (nodes resolve and display the record). All or nothing.
+            $user = $this->getAuthenticatedUser($request);
+            foreach ($nodes as $i => $nodeData) {
+                if (! $this->canLinkEntity($nodeData['entity_type'], $nodeData['entity_id'], $eventPlan->partition_id, $user)) {
+                    return $this->errorResponse("Entity not found (nodes.{$i})", 404);
+                }
+            }
 
             $createdNodes = [];
             $startX = 100;
@@ -1013,7 +1267,7 @@ class EventPlanningController extends BaseController
             $offsetY = 150;
             $index = 0;
 
-            foreach ($validated['nodes'] as $nodeData) {
+            foreach ($nodes as $nodeData) {
                 // Skip if already exists
                 $existing = EventPlanNode::where('event_plan_id', $eventPlanId)
                     ->where('entity_type', $nodeData['entity_type'])
@@ -1047,6 +1301,10 @@ class EventPlanningController extends BaseController
                 'created' => count($createdNodes),
                 'nodes' => $createdNodes,
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to bulk add nodes', [
                 'event_plan_id' => $eventPlanId,
@@ -1068,28 +1326,32 @@ class EventPlanningController extends BaseController
             }
 
             $validated = $request->validate([
-                'positions' => 'required|array|min:1|max:500',
+                'positions' => 'required|list|min:1|max:500',
                 'positions.*.node_id' => 'required|string|max:36',
                 'positions.*.x' => 'required|numeric',
                 'positions.*.y' => 'required|numeric',
             ]);
+            $positions = ArrayShape::objectList($validated, 'positions', DataOrigin::Input);
 
-            DB::beginTransaction();
-
-            foreach ($validated['positions'] as $position) {
-                EventPlanNode::where('event_plan_id', $eventPlanId)
-                    ->where('record_id', $position['node_id'])
-                    ->update([
-                        'x' => $position['x'],
-                        'y' => $position['y'],
-                    ]);
-            }
-
-            DB::commit();
+            // DB::transaction() rolls back on any Throwable: the catch (\Exception) + rollBack() it
+            // replaces left the transaction open on an \Error
+            DB::transaction(function () use ($positions, $eventPlanId): void {
+                foreach ($positions as $position) {
+                    EventPlanNode::where('event_plan_id', $eventPlanId)
+                        ->where('record_id', ArrayShape::string($position, 'node_id', DataOrigin::Input))
+                        ->update([
+                            'x' => $position['x'],
+                            'y' => $position['y'],
+                        ]);
+                }
+            });
 
             return $this->successResponse(['message' => 'Positions updated successfully']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Failed to batch update positions', [
                 'event_plan_id' => $eventPlanId,
                 'error' => $e->getMessage(),
@@ -1115,6 +1377,14 @@ class EventPlanningController extends BaseController
 
             $data = $request->validated();
 
+            // StoreConnectionRequest only checks the node ids exist somewhere
+            $onPlan = EventPlanNode::where('event_plan_id', $eventPlanId)
+                ->whereIn('record_id', [$data['from_node_id'], $data['to_node_id']])
+                ->count();
+            if ($onPlan !== 2) {
+                return $this->errorResponse('Both nodes must belong to this event plan', 422);
+            }
+
             $connection = EventPlanConnection::create([
                 'record_id' => Str::uuid()->toString(),
                 'partition_id' => $eventPlan->partition_id,
@@ -1134,6 +1404,10 @@ class EventPlanningController extends BaseController
             ]);
 
             return $this->successResponse(['connection' => $connection], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to create connection', [
                 'event_plan_id' => $eventPlanId,
@@ -1178,6 +1452,10 @@ class EventPlanningController extends BaseController
             $connection->update($validated);
 
             return $this->successResponse(['connection' => $connection]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update connection', [
                 'event_plan_id' => $eventPlanId,
@@ -1210,6 +1488,10 @@ class EventPlanningController extends BaseController
             $connection->delete();
 
             return $this->successResponse(['message' => 'Connection deleted successfully']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete connection', [
                 'event_plan_id' => $eventPlanId,
@@ -1263,6 +1545,10 @@ class EventPlanningController extends BaseController
             ]);
 
             return $this->successResponse(['drawing' => $drawing], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to create drawing', [
                 'event_plan_id' => $eventPlanId,
@@ -1294,6 +1580,10 @@ class EventPlanningController extends BaseController
             $drawing->delete();
 
             return $this->successResponse(['message' => 'Drawing deleted successfully']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete drawing', [
                 'event_plan_id' => $eventPlanId,
@@ -1319,7 +1609,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlans = SeatPlan::where('event_plan_id', $id)
+            $seatPlans = $this->seatPlansOf($eventPlan)
                 ->with(['tables.assignments'])
                 ->orderBy('created_at', 'desc')
                 ->get();
@@ -1327,6 +1617,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'seat_plans' => $seatPlans,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to list seat plans', [
                 'event_plan_id' => $id,
@@ -1364,6 +1658,10 @@ class EventPlanningController extends BaseController
                 'seat_plan' => $seatPlan,
                 'message' => 'Seat plan created successfully',
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to create seat plan', [
                 'event_plan_id' => $id,
@@ -1384,7 +1682,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->with(['tables.assignments.person', 'floorPlanImage'])
                 ->first();
@@ -1396,6 +1694,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'seat_plan' => $seatPlan,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get seat plan', [
                 'event_plan_id' => $id,
@@ -1417,7 +1719,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -1431,6 +1733,10 @@ class EventPlanningController extends BaseController
                 'seat_plan' => $seatPlan,
                 'message' => 'Seat plan updated successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update seat plan', [
                 'event_plan_id' => $id,
@@ -1452,7 +1758,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -1465,6 +1771,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'message' => 'Seat plan deleted successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete seat plan', [
                 'event_plan_id' => $id,
@@ -1490,7 +1800,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -1499,11 +1809,18 @@ class EventPlanningController extends BaseController
             }
 
             $data = $request->validated();
+            // one of StoreSeatTableRequest's table types; none is a round table
+            $tableType = match ($request->safe()->string('table_type')->toString()) {
+                'rectangular' => 'rectangular',
+                'square' => 'square',
+                'custom' => 'custom',
+                default => 'round',
+            };
 
             // Get next table number if not provided
             if (empty($data['table_number'])) {
-                $maxNumber = $seatPlan->tables()->max('table_number') ?? 0;
-                $data['table_number'] = $maxNumber + 1;
+                $maxNumber = $seatPlan->tables()->max('table_number'); // an int column: int, or the driver's digits
+                $data['table_number'] = (is_numeric($maxNumber) ? (int) $maxNumber : 0) + 1;
             }
 
             $table = SeatTable::create([
@@ -1512,13 +1829,13 @@ class EventPlanningController extends BaseController
                 'seat_plan_id' => $planId,
                 'name' => $data['name'],
                 'table_number' => $data['table_number'],
-                'table_type' => $data['table_type'] ?? 'round',
-                'capacity' => $data['capacity'] ?? SeatTable::DEFAULT_CAPACITIES[$data['table_type'] ?? 'round'],
+                'table_type' => $tableType,
+                'capacity' => $data['capacity'] ?? SeatTable::DEFAULT_CAPACITIES[$tableType],
                 'x' => $data['x'] ?? 100,
                 'y' => $data['y'] ?? 100,
                 'rotation' => $data['rotation'] ?? 0,
-                'width' => $data['width'] ?? SeatTable::DEFAULT_DIMENSIONS[$data['table_type'] ?? 'round']['width'],
-                'height' => $data['height'] ?? SeatTable::DEFAULT_DIMENSIONS[$data['table_type'] ?? 'round']['height'],
+                'width' => $data['width'] ?? SeatTable::DEFAULT_DIMENSIONS[$tableType]['width'],
+                'height' => $data['height'] ?? SeatTable::DEFAULT_DIMENSIONS[$tableType]['height'],
                 'color' => $data['color'] ?? '#e5e7eb',
                 'notes' => $data['notes'] ?? null,
             ]);
@@ -1527,6 +1844,10 @@ class EventPlanningController extends BaseController
                 'table' => $table,
                 'message' => 'Table added successfully',
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to add table', [
                 'event_plan_id' => $id,
@@ -1548,7 +1869,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
                 ->where('record_id', $tableId)
                 ->first();
 
@@ -1562,6 +1883,10 @@ class EventPlanningController extends BaseController
                 'table' => $table,
                 'message' => 'Table updated successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update table', [
                 'event_plan_id' => $id,
@@ -1584,7 +1909,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
                 ->where('record_id', $tableId)
                 ->first();
 
@@ -1597,6 +1922,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'message' => 'Table deleted successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to delete table', [
                 'event_plan_id' => $id,
@@ -1619,36 +1948,44 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
+            if (! $this->seatPlansOf($eventPlan)->where('record_id', $planId)->exists()) {
+                return $this->errorResponse('Seat plan not found', 404);
+            }
+
             $validated = $request->validate([
-                'positions' => 'required|array|min:1|max:500',
-                'positions.*.table_id' => 'required|string|max:36',
+                'positions' => 'required|list|min:1|max:500',
+                // tables of this seat plan: another id was skipped silently, with a 200
+                'positions.*.table_id' => ['required', 'string', 'max:36', LinkedRecordRules::tableOfSeatPlan($request)],
                 'positions.*.x' => 'required|numeric',
                 'positions.*.y' => 'required|numeric',
                 'positions.*.rotation' => 'sometimes|numeric',
             ]);
+            $positions = ArrayShape::objectList($validated, 'positions', DataOrigin::Input);
 
-            DB::beginTransaction();
+            // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
+            DB::transaction(function () use ($positions, $eventPlan, $planId): void {
+                foreach ($positions as $position) {
+                    $updateData = [
+                        'x' => $position['x'],
+                        'y' => $position['y'],
+                    ];
 
-            foreach ($validated['positions'] as $position) {
-                $updateData = [
-                    'x' => $position['x'],
-                    'y' => $position['y'],
-                ];
+                    if (isset($position['rotation'])) {
+                        $updateData['rotation'] = $position['rotation'];
+                    }
 
-                if (isset($position['rotation'])) {
-                    $updateData['rotation'] = $position['rotation'];
+                    $this->seatTablesOf($eventPlan, $planId)
+                        ->where('record_id', ArrayShape::string($position, 'table_id', DataOrigin::Input))
+                        ->update($updateData);
                 }
-
-                SeatTable::where('seat_plan_id', $planId)
-                    ->where('record_id', $position['table_id'])
-                    ->update($updateData);
-            }
-
-            DB::commit();
+            });
 
             return $this->successResponse(['message' => 'Table positions updated successfully']);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Failed to batch update table positions', [
                 'event_plan_id' => $id,
                 'seat_plan_id' => $planId,
@@ -1673,7 +2010,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -1684,7 +2021,7 @@ class EventPlanningController extends BaseController
             $data = $request->validated();
 
             // Verify table exists and belongs to this seat plan
-            $table = SeatTable::where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
                 ->where('record_id', $data['seat_table_id'])
                 ->firstOrFail();
 
@@ -1722,6 +2059,10 @@ class EventPlanningController extends BaseController
                 'assignment' => $assignment,
                 'message' => 'Guest assigned successfully',
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to assign guest', [
                 'event_plan_id' => $id,
@@ -1743,10 +2084,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -1776,6 +2115,10 @@ class EventPlanningController extends BaseController
                 'assignment' => $assignment,
                 'message' => 'Assignment updated successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update assignment', [
                 'event_plan_id' => $id,
@@ -1798,10 +2141,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -1813,6 +2154,10 @@ class EventPlanningController extends BaseController
             return $this->successResponse([
                 'message' => 'Assignment removed successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to remove assignment', [
                 'event_plan_id' => $id,
@@ -1835,10 +2180,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -1862,6 +2205,8 @@ class EventPlanningController extends BaseController
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             throw $e; // Let Laravel handle validation errors (returns 422)
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update seat position', [
                 'event_plan_id' => $id,
@@ -1883,10 +2228,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -1903,6 +2246,10 @@ class EventPlanningController extends BaseController
                 'assignment' => $assignment,
                 'message' => 'Seat position reset to preset',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to reset seat position', [
                 'event_plan_id' => $id,
@@ -1924,24 +2271,24 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('record_id', $tableId)
-                ->where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
+                ->where('record_id', $tableId)
                 ->first();
 
             if (!$table) {
                 return $this->errorResponse('Table not found', 404);
             }
 
-            $validated = $request->validate([
+            $request->validate([
                 'seat_number' => 'required|integer|min:1|max:' . $table->capacity,
                 'x' => 'required|numeric',
                 'y' => 'required|numeric',
             ]);
 
             $table->setSeatPosition(
-                $validated['seat_number'],
-                $validated['x'],
-                $validated['y']
+                $request->integer('seat_number'),
+                $request->float('x'),
+                $request->float('y')
             );
 
             // Reload table with assignments
@@ -1951,7 +2298,7 @@ class EventPlanningController extends BaseController
                 'table' => $table,
                 'message' => 'Seat position updated',
             ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|\Illuminate\Validation\ValidationException $e) {
             throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to update table seat position', [
@@ -1974,8 +2321,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('record_id', $tableId)
-                ->where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
+                ->where('record_id', $tableId)
                 ->first();
 
             if (!$table) {
@@ -1991,6 +2338,10 @@ class EventPlanningController extends BaseController
                 'table' => $table,
                 'message' => 'All seat positions reset to default',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to reset table seat positions', [
                 'event_plan_id' => $id,
@@ -2012,8 +2363,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('record_id', $tableId)
-                ->where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
+                ->where('record_id', $tableId)
                 ->with('assignments.person')
                 ->first();
 
@@ -2028,6 +2379,10 @@ class EventPlanningController extends BaseController
                 'table' => $table,
                 'seat_positions' => $seatPositions,
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get table with seats', [
                 'event_plan_id' => $id,
@@ -2049,8 +2404,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $table = SeatTable::where('record_id', $tableId)
-                ->where('seat_plan_id', $planId)
+            $table = $this->seatTablesOf($eventPlan, $planId)
+                ->where('record_id', $tableId)
                 ->with('assignments')
                 ->first();
 
@@ -2071,6 +2426,10 @@ class EventPlanningController extends BaseController
                 'seat_positions' => $seatPositions,
                 'message' => 'Preset positions applied',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to apply preset positions', [
                 'event_plan_id' => $id,
@@ -2092,7 +2451,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -2100,45 +2459,53 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Seat plan not found', 404);
             }
 
+            $user = $this->getAuthenticatedUser($request);
             $validated = $request->validate([
-                'assignments' => 'required|array|min:1|max:500',
-                'assignments.*.seat_table_id' => 'required|string|max:36',
+                'assignments' => 'required|list|min:1|max:500',
+                // tables of this seat plan, people the caller can read (see LinkedRecordRules)
+                'assignments.*.seat_table_id' => ['required', 'string', 'max:36', LinkedRecordRules::tableOfSeatPlan($request)],
                 'assignments.*.seat_number' => 'required|integer|min:1',
-                'assignments.*.person_id' => 'nullable|string|max:36',
+                'assignments.*.person_id' => ['nullable', 'string', 'max:36', LinkedRecordRules::person($user, $eventPlan->partition_id)],
                 'assignments.*.guest_name' => 'nullable|string|max:255',
                 'assignments.*.rsvp_status' => 'nullable|string|in:pending,confirmed,declined,tentative',
             ]);
 
-            DB::beginTransaction();
+            $assignments = ArrayShape::objectList($validated, 'assignments', DataOrigin::Input);
 
-            $created = [];
-            $errors = [];
+            // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
+            [$created, $errors] = DB::transaction(function () use ($assignments, $seatPlan): array {
+                $created = [];
+                $errors = [];
 
-            foreach ($validated['assignments'] as $assignmentData) {
-                // Check if seat is available
-                $existing = SeatAssignment::where('seat_table_id', $assignmentData['seat_table_id'])
-                    ->where('seat_number', $assignmentData['seat_number'])
-                    ->first();
+                foreach ($assignments as $i => $assignmentData) {
+                    $tableId = ArrayShape::string($assignmentData, 'seat_table_id', DataOrigin::Input);
+                    $seatNumber = $this->validatedInteger($assignmentData, 'seat_number', "assignments.{$i}.seat_number");
 
-                if ($existing) {
-                    $errors[] = "Seat {$assignmentData['seat_number']} at table is already assigned";
-                    continue;
+                    // Check if seat is available
+                    $existing = SeatAssignment::where('seat_table_id', $tableId)
+                        ->where('seat_number', $seatNumber)
+                        ->first();
+
+                    if ($existing) {
+                        $errors[] = "Seat {$seatNumber} at table is already assigned";
+                        continue;
+                    }
+
+                    $assignment = SeatAssignment::create([
+                        'record_id' => Str::uuid()->toString(),
+                        'partition_id' => $seatPlan->partition_id,
+                        'seat_table_id' => $tableId,
+                        'person_id' => $assignmentData['person_id'] ?? null,
+                        'guest_name' => $assignmentData['guest_name'] ?? null,
+                        'seat_number' => $seatNumber,
+                        'rsvp_status' => $assignmentData['rsvp_status'] ?? 'pending',
+                    ]);
+
+                    $created[] = $assignment;
                 }
 
-                $assignment = SeatAssignment::create([
-                    'record_id' => Str::uuid()->toString(),
-                    'partition_id' => $seatPlan->partition_id,
-                    'seat_table_id' => $assignmentData['seat_table_id'],
-                    'person_id' => $assignmentData['person_id'] ?? null,
-                    'guest_name' => $assignmentData['guest_name'] ?? null,
-                    'seat_number' => $assignmentData['seat_number'],
-                    'rsvp_status' => $assignmentData['rsvp_status'] ?? 'pending',
-                ]);
-
-                $created[] = $assignment;
-            }
-
-            DB::commit();
+                return [$created, $errors];
+            });
 
             return $this->successResponse([
                 'created_count' => count($created),
@@ -2146,8 +2513,11 @@ class EventPlanningController extends BaseController
                 'errors' => $errors,
                 'message' => count($created) . ' guests assigned successfully',
             ], 201);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Failed to bulk assign guests', [
                 'event_plan_id' => $id,
                 'seat_plan_id' => $planId,
@@ -2168,7 +2538,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -2176,18 +2546,24 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Seat plan not found', 404);
             }
 
+            // by_person (the default): guest_ids are person ids, which the seats link to and the
+            // responses load — people the caller can read, as for every other assignment route
+            // (see LinkedRecordRules); this one only checked that they were strings.
+            $byPerson = ! $request->has('by_person') || filter_var($request->input('by_person'), FILTER_VALIDATE_BOOLEAN);
             $validated = $request->validate([
-                'guest_ids' => 'required|array|min:1',
-                'guest_ids.*' => 'string|max:36',
+                'guest_ids' => 'required|list|min:1',
+                'guest_ids.*' => $byPerson
+                    ? ['string', 'max:36', LinkedRecordRules::person($this->getAuthenticatedUser($request), $eventPlan->partition_id)]
+                    : 'string|max:36',
                 'by_person' => 'sometimes|boolean',
             ]);
 
             $layoutService = new SeatPlanLayoutService();
             $result = $layoutService->autoAssignGuests(
                 $seatPlan,
-                $validated['guest_ids'],
+                ArrayShape::stringList($validated, 'guest_ids', DataOrigin::Input),
                 $seatPlan->partition_id,
-                $validated['by_person'] ?? true
+                $byPerson // what the rules above were chosen by; by_person passed `boolean`
             );
 
             return $this->successResponse([
@@ -2196,6 +2572,10 @@ class EventPlanningController extends BaseController
                 'assignments' => $result['assignments'],
                 'message' => "{$result['assigned']} guests assigned, {$result['remaining']} remaining",
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException|MalformedDataException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to auto-assign guests', [
                 'event_plan_id' => $id,
@@ -2217,10 +2597,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -2233,6 +2611,10 @@ class EventPlanningController extends BaseController
                 'assignment' => $assignment,
                 'message' => 'Guest checked in successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to check in guest', [
                 'event_plan_id' => $id,
@@ -2255,10 +2637,8 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $assignment = SeatAssignment::where('record_id', $assignmentId)
-                ->whereHas('seatTable', function ($q) use ($planId) {
-                    $q->where('seat_plan_id', $planId);
-                })
+            $assignment = $this->seatAssignmentsOf($eventPlan, $planId)
+                ->where('record_id', $assignmentId)
                 ->first();
 
             if (!$assignment) {
@@ -2271,6 +2651,10 @@ class EventPlanningController extends BaseController
                 'assignment' => $assignment,
                 'message' => 'Check-in undone successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to undo check-in', [
                 'event_plan_id' => $id,
@@ -2293,7 +2677,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -2305,6 +2689,10 @@ class EventPlanningController extends BaseController
             $stats = $layoutService->calculateStats($seatPlan);
 
             return $this->successResponse($stats);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to get seat plan stats', [
                 'event_plan_id' => $id,
@@ -2326,7 +2714,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $seatPlan = SeatPlan::where('event_plan_id', $id)
+            $seatPlan = $this->seatPlansOf($eventPlan)
                 ->where('record_id', $planId)
                 ->first();
 
@@ -2343,6 +2731,10 @@ class EventPlanningController extends BaseController
                 'seat_plan' => $seatPlan,
                 'message' => 'Tables arranged successfully',
             ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Failed to auto-arrange tables', [
                 'event_plan_id' => $id,
@@ -2351,6 +2743,53 @@ class EventPlanningController extends BaseController
             ]);
             return $this->errorResponse('Failed to arrange tables', 500);
         }
+    }
+
+    // =====================================
+    // Seat plan sub-resources of a plan
+    // =====================================
+    //
+    // /api/event-plans/{id}/seat-plans/{planId}/… checks access to plan {id} (and, for writes,
+    // RequireEventPlanWriteAccess), so every seat plan, table and assignment must be looked up
+    // through THAT plan. The table and assignment routes looked them up by {planId} alone, and
+    // nothing checked that seat plan {planId} belonged to plan {id}: with write access to her own
+    // plan, a member read a colleague's private seating (…/tables/{tableId}/seats) and renamed,
+    // moved, deleted, re-seated and checked in its tables and guests by putting her plan's id in
+    // the URL with the other plan's ids (reproduced 2026-11-29). A sub-resource of another plan
+    // is "not found" (404), like a missing one.
+
+    /**
+     * The seat plans of $eventPlan (in its partition).
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<SeatPlan>
+     */
+    private function seatPlansOf(EventPlan $eventPlan): \Illuminate\Database\Eloquent\Builder
+    {
+        return SeatPlan::where('event_plan_id', $eventPlan->record_id)
+            ->where('partition_id', $eventPlan->partition_id);
+    }
+
+    /**
+     * The tables of seat plan $planId, when it is one of $eventPlan's (otherwise none).
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<SeatTable>
+     */
+    private function seatTablesOf(EventPlan $eventPlan, string $planId): \Illuminate\Database\Eloquent\Builder
+    {
+        return SeatTable::where('seat_plan_id', $planId)
+            ->where('partition_id', $eventPlan->partition_id)
+            ->whereIn('seat_plan_id', $this->seatPlansOf($eventPlan)->where('record_id', $planId)->select('record_id'));
+    }
+
+    /**
+     * The assignments at the tables of seat plan $planId, when it is one of $eventPlan's.
+     *
+     * @return \Illuminate\Database\Eloquent\Builder<SeatAssignment>
+     */
+    private function seatAssignmentsOf(EventPlan $eventPlan, string $planId): \Illuminate\Database\Eloquent\Builder
+    {
+        return SeatAssignment::where('partition_id', $eventPlan->partition_id)
+            ->whereIn('seat_table_id', $this->seatTablesOf($eventPlan, $planId)->select('record_id'));
     }
 
     /**
@@ -2384,18 +2823,18 @@ class EventPlanningController extends BaseController
      */
     protected function getEventPlanWithPartition(Request $request, string $id): ?EventPlan
     {
-        $partitionId = $request->header('X-Partition-ID');
+        $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
         $user = $this->getAuthenticatedUser($request);
 
         // Require partition ID for non-system users
-        if (!$partitionId && !$user->is_system_user) {
+        if (!$partitionId && !$user->isSystemUser()) {
             return null;
         }
 
         // Build query - system admins can access any event plan
         $query = EventPlan::where('record_id', $id);
         // System admins see all; others are filtered by partition
-        if (!$user->is_system_user) {
+        if (!$user->isSystemUser()) {
             $query->where('partition_id', $partitionId);
         }
 
@@ -2406,11 +2845,29 @@ class EventPlanningController extends BaseController
         }
 
         // Check access control - system admins bypass this
-        if (!$user->is_system_user && !$this->canAccessEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
+        if (!$user->isSystemUser() && !$this->canAccessEventPlan($eventPlan, $user, $partitionId ?? $eventPlan->partition_id)) {
             return null;
         }
 
         return $eventPlan;
+    }
+
+    /**
+     * An item field its rules checked with `integer`, as an int: the rule takes 5 and "5" (it is
+     * FILTER_VALIDATE_INT), ArrayShape::int() only 5.
+     *
+     * @param array<string, mixed> $item
+     *
+     * @throws MalformedDataException (422) when the rules did not check it
+     */
+    private function validatedInteger(array $item, string $key, string $path): int
+    {
+        $value = filter_var($item[$key] ?? null, FILTER_VALIDATE_INT);
+        if ($value === false) {
+            throw new MalformedDataException(DataOrigin::Input, $path, 'an integer', get_debug_type($item[$key] ?? null));
+        }
+
+        return $value;
     }
 
     /**
@@ -2429,30 +2886,36 @@ class EventPlanningController extends BaseController
     /**
      * Apply user-level access control to an event plan query.
      * Filters to show only: user's own plans, public plans, and shared plans.
-     * System admins and partition admins can see all plans.
+     * System admins and partition admins can see all plans. $partitionId is the request's
+     * (getPartitionId()): null only for a system user who chose none, who is let through.
+     *
+     * @param \Illuminate\Database\Eloquent\Builder<EventPlan> $query
      */
-    protected function applyAccessControl($query, IdentityUserContract $user, string $partitionId): void
+    protected function applyAccessControl($query, IdentityUserContract $user, ?string $partitionId): void
     {
         // System admins and partition admins can see all event plans in the partition
-        if ($user->is_system_user || $user->isPartitionAdmin($partitionId)) {
+        if ($user->isSystemUser() || $user->isPartitionAdmin($partitionId)) {
             return;
         }
 
         // Regular users: filter to own + public + shared event plans
         $query->where(function ($q) use ($user) {
             // Own event plans
-            $q->where('created_by', $user->record_id);
+            $q->where('created_by', $user->getRecordId());
 
             // Public event plans
             $q->orWhere('is_public', true);
 
-            // Shared event plans (via record_shares table)
+            // Shared event plans (via record_shares table), under the morph class only — what
+            // Shareable stores and EventPlan::canAccess (activeShares) compares. That is the class
+            // name today (no morph map maps EventPlan); this compared EventPlan::class, which
+            // would silently diverge once one does.
             $q->orWhereExists(function ($subQuery) use ($user) {
                 $subQuery->select(DB::raw(1))
                     ->from('record_shares')
                     ->whereColumn('record_shares.shareable_id', 'event_plans.record_id')
-                    ->where('record_shares.shareable_type', EventPlan::class)
-                    ->where('record_shares.shared_with_user_id', $user->record_id)
+                    ->where('record_shares.shareable_type', (new EventPlan)->getMorphClass())
+                    ->where('record_shares.shared_with_user_id', $user->getRecordId())
                     ->where('record_shares.deleted', false)
                     ->where(function ($expQ) {
                         $expQ->whereNull('record_shares.expires_at')
@@ -2468,12 +2931,12 @@ class EventPlanningController extends BaseController
     protected function canAccessEventPlan(EventPlan $eventPlan, IdentityUserContract $user, string $partitionId): bool
     {
         // System admins and partition admins can access all
-        if ($user->is_system_user || $user->isPartitionAdmin($partitionId)) {
+        if ($user->isSystemUser() || $user->isPartitionAdmin($partitionId)) {
             return true;
         }
 
         // Use the model's canAccess method
-        return $eventPlan->canAccess($user->record_id);
+        return $eventPlan->canAccess($user->getRecordId());
     }
 
     /**
@@ -2483,11 +2946,173 @@ class EventPlanningController extends BaseController
     protected function canWriteEventPlan(EventPlan $eventPlan, IdentityUserContract $user, string $partitionId): bool
     {
         // System admins and partition admins can write all
-        if ($user->is_system_user || $user->isPartitionAdmin($partitionId)) {
+        if ($user->isSystemUser() || $user->isPartitionAdmin($partitionId)) {
             return true;
         }
 
         // Only creator can write
-        return $eventPlan->created_by === $user->record_id;
+        return $eventPlan->created_by === $user->getRecordId();
+    }
+
+    // =====================================
+    // Linked records on read
+    // =====================================
+
+    /**
+     * Every success response of this controller (and its RelationshipControllerTrait routes)
+     * passes here, so the linked records the caller may not read are left out before anything is
+     * serialised, whichever endpoint returns them (see hideUnreadableLinks).
+     *
+     * @param array<string, mixed> $additional
+     */
+    protected function successResponse(mixed $result = null, int $code = 200, array $additional = []): JsonResponse
+    {
+        $user = request()->attributes->get('authenticated_user') ?? Auth::user();
+        if ($user instanceof IdentityUserContract && ! $user->isSystemUser()) {
+            $this->hideUnreadableLinks($result, $user);
+        }
+
+        return parent::successResponse($result, $code, $additional);
+    }
+
+    /**
+     * Take out of a response the records a plan links to that $user may not read (core
+     * RecordAccess: owner, partition admin, system user, public, live share): a plan's budget, a
+     * seat's person, a seat plan's floor-plan file and a canvas node's linked record (all of them
+     * reported 2026-11-29). The links themselves (budget_id, person_id, floor_plan_image_id,
+     * entity_id) stay. The write-time checks (LinkedRecordRules, canLinkEntity) stop new links to
+     * unreadable records; this covers links made before them, and records made private since —
+     * as InvoicesController::hideUnreadableBudget() does for an invoice's budget.
+     *
+     * Walks arrays, collections and paginators, so every endpoint is covered. Relations the
+     * models' appended attributes would load anyway (SeatPlan -> tables -> assignments, and an
+     * assignment's person through display_name) are loaded here first, then checked: display_name
+     * lazy-loaded the person and serialised it in full, even where no endpoint asked for it.
+     */
+    private function hideUnreadableLinks(mixed $value, IdentityUserContract $user): void
+    {
+        if ($value instanceof \Illuminate\Contracts\Pagination\Paginator) {
+            $value = $value->items();
+        }
+        if (is_iterable($value)) {
+            foreach ($value as $item) {
+                $this->hideUnreadableLinks($item, $user);
+            }
+
+            return;
+        }
+
+        if ($value instanceof EventPlan) {
+            $budget = $value->relationLoaded('budget') ? $value->getRelation('budget') : null;
+            if ($budget instanceof Model && ! $this->canReadLinked($budget, $user, 'budget')) {
+                $value->setRelation('budget', null);
+            }
+            if ($value->relationLoaded('nodes')) {
+                $this->hideUnreadableLinks($value->getRelation('nodes'), $user);
+            }
+        } elseif ($value instanceof SeatPlan) {
+            $file = $value->relationLoaded('floorPlanImage') ? $value->getRelation('floorPlanImage') : null;
+            if ($file instanceof Model && ! $this->canReadLinked($file, $user, 'file')) {
+                $value->setRelation('floorPlanImage', null);
+            }
+            $value->loadMissing(class_exists(\NewSolari\People\Models\Person::class) ? 'tables.assignments.person' : 'tables.assignments');
+            $this->hideUnreadableLinks($value->getRelation('tables'), $user);
+        } elseif ($value instanceof SeatTable) {
+            $value->loadMissing(class_exists(\NewSolari\People\Models\Person::class) ? 'assignments.person' : 'assignments');
+            $this->hideUnreadableLinks($value->getRelation('assignments'), $user);
+        } elseif ($value instanceof SeatAssignment) {
+            if ($value->person_id) {
+                if (! class_exists(\NewSolari\People\Models\Person::class)) {
+                    $value->setRelation('person', null); // nothing to load (and display_name would throw)
+                } else {
+                    $value->loadMissing('person');
+                    $person = $value->getRelation('person');
+                    if ($person instanceof Model && ! $this->canReadLinked($person, $user, 'person')) {
+                        $value->setRelation('person', null); // display_name falls back to guest_name
+                    }
+                }
+            }
+        } elseif ($value instanceof EventPlanNode) {
+            $entity = $value->resolveEntity();
+            if ($entity !== null && ! $this->canReadLinked($entity, $user, (string) $value->entity_type)) {
+                $value->hideLinkedEntity();
+            }
+        }
+    }
+
+    /** Whether $user may read a record a plan links to; files also name their owner in uploaded_by. */
+    private function canReadLinked(Model $record, IdentityUserContract $user, string $type): bool
+    {
+        return RecordAccess::canRead($record, $user, $type === 'file' ? ['uploaded_by', 'created_by'] : ['created_by']);
+    }
+
+    /** The calendar for this request's user: linked records they cannot read stay off it. */
+    private function calendarFor(Request $request): CalendarService
+    {
+        $user = $this->getAuthenticatedUser($request);
+        if ($user->isSystemUser()) {
+            return new CalendarService();
+        }
+
+        return new CalendarService(fn (object $entity, EventPlanNode $node): bool => $entity instanceof Model
+            && $this->canReadLinked($entity, $user, (string) $node->entity_type));
+    }
+
+    /**
+     * Tables behind StoreNodeRequest's entity types. The event-planning service installs only
+     * a few of those modules, so their models are not loadable here, but every table is in
+     * the shared database.
+     */
+    private const LINKABLE_TABLES = [
+        'person' => 'people', 'place' => 'places', 'event' => 'events', 'note' => 'notes', 'task' => 'tasks',
+        'file' => 'files', 'entity' => 'entities', 'inventory_object' => 'inventory_objects', 'budget' => 'budgets',
+        'invoice' => 'invoices', 'tag' => 'tags', 'hypothesis' => 'hypotheses', 'motive' => 'motives',
+    ];
+
+    /**
+     * Whether $user may put the record on a plan in $partitionId: it exists there, is not
+     * deleted, and the user is a system user, the partition's admin, its creator, it is
+     * public, or it is shared with them (the owning modules' read rule).
+     */
+    private function canLinkEntity(string $type, string $id, string $partitionId, IdentityUserContract $user): bool
+    {
+        $table = self::LINKABLE_TABLES[$type] ?? null;
+        if (! $table || ! \Illuminate\Support\Facades\Schema::hasTable($table)) {
+            return false;
+        }
+        $columns = \Illuminate\Support\Facades\Schema::getColumnListing($table);
+        $query = \Illuminate\Support\Facades\DB::table($table)->where('record_id', $id);
+        if (in_array('partition_id', $columns, true)) {
+            $query->where('partition_id', $partitionId);
+        }
+        if (in_array('deleted', $columns, true)) {
+            $query->where('deleted', 0);
+        }
+        if (! $user->isSystemUser() && ! $user->isPartitionAdmin($partitionId)) {
+            $shares = \Illuminate\Support\Facades\Schema::hasTable('record_shares');
+            $query->where(function ($q) use ($columns, $user, $type, $table, $shares) {
+                $q->whereRaw('1 = 0');
+                if (in_array('created_by', $columns, true)) {
+                    $q->orWhere('created_by', $user->getRecordId());
+                }
+                if (in_array('is_public', $columns, true)) {
+                    $q->orWhere('is_public', 1);
+                }
+                // shared with the user (Shareable::userHasShareAccess: shareable_type is the
+                // morph alias, which is this entity_type key; any live share allows 'view')
+                if ($shares) {
+                    $q->orWhereExists(function ($s) use ($user, $type, $table) {
+                        $s->from('record_shares')
+                            ->whereColumn('record_shares.shareable_id', "{$table}.record_id")
+                            ->where('record_shares.shareable_type', $type)
+                            ->where('record_shares.shared_with_user_id', $user->getRecordId())
+                            ->where('record_shares.deleted', 0)
+                            ->where(fn ($e) => $e->whereNull('record_shares.expires_at')->orWhere('record_shares.expires_at', '>', now()));
+                    });
+                }
+            });
+        }
+
+        return $query->exists();
     }
 }

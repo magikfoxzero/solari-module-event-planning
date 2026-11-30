@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { LoadingRocket } from '@/components/common/LoadingRocket';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
-import type { CalendarEvent, CalendarDay, RecurringPatternCreateInput } from '@/modules/event-planning/types';
+import type { CalendarEvent, CalendarDay, RecurrenceType, RecurringPattern, RecurringPatternCreateInput } from '@/modules/event-planning/types';
 import { DAY_LABELS, RECURRENCE_TYPE_LABELS } from '@/modules/event-planning/types';
+// Calendar days are local dates: Date.toISOString().split('T')[0] gave the UTC date, the next
+// day for any time after 18:00/19:00 in Chicago (week columns, day keys, "today" defaults).
+import { localDateString, parseDateInput, toDateInput } from '@/utils/datetimeLocal';
+import { DATE_INPUT_MAX } from '@/utils/dateInputLimits';
 import {
   ChevronLeft,
   ChevronRight,
@@ -29,6 +33,8 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
     setCalendarViewType,
     navigateCalendar,
     fetchCalendarMonth,
+    recurringPatterns,
+    fetchRecurringPatterns,
     createRecurringPattern,
     deleteRecurringPattern,
     updateRecurringPattern,
@@ -42,8 +48,17 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
   useEffect(() => {
     const year = calendarDate.getFullYear();
     const month = calendarDate.getMonth() + 1;
-    fetchCalendarMonth(eventPlanId, year, month);
+    void fetchCalendarMonth(eventPlanId, year, month); // catches its own errors
   }, [eventPlanId, calendarDate, fetchCalendarMonth]);
+
+  // The stored patterns: an event is edited as its series (see AddEventModal)
+  useEffect(() => {
+    void fetchRecurringPatterns(eventPlanId); // catches its own errors
+  }, [eventPlanId, fetchRecurringPatterns]);
+
+  const selectedPattern = selectedEvent?.pattern_id
+    ? recurringPatterns.find((p) => p.record_id === selectedEvent.pattern_id) ?? null
+    : null;
 
   const currentMonthYear = useMemo(() => {
     return calendarDate.toLocaleDateString('en-US', {
@@ -57,7 +72,7 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
   };
 
   const handleAddEvent = (date?: string) => {
-    setSelectedDate(date || new Date().toISOString().split('T')[0]);
+    setSelectedDate(date || localDateString());
     setSelectedEvent(null);
     setShowAddEventModal(true);
   };
@@ -67,8 +82,10 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
     setShowAddEventModal(true);
   };
 
+  // The store shows a failure itself and returns null / false: the dialog then stays open with
+  // the input (it closed as if the change had been made, with no word).
   const handleCreateEvent = async (data: RecurringPatternCreateInput) => {
-    await createRecurringPattern(eventPlanId, data);
+    if (!(await createRecurringPattern(eventPlanId, data))) return;
     setShowAddEventModal(false);
     refreshCalendar();
   };
@@ -78,7 +95,7 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
     if (event.type !== 'recurring' || !event.pattern_id) {
       return;
     }
-    await deleteRecurringPattern(eventPlanId, event.pattern_id);
+    if (!(await deleteRecurringPattern(eventPlanId, event.pattern_id))) return;
     setShowAddEventModal(false);
     setSelectedEvent(null);
     refreshCalendar();
@@ -89,7 +106,7 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
     if (event.type !== 'recurring' || !event.pattern_id) {
       return;
     }
-    await updateRecurringPattern(eventPlanId, event.pattern_id, data);
+    if (!(await updateRecurringPattern(eventPlanId, event.pattern_id, data))) return;
     setShowAddEventModal(false);
     setSelectedEvent(null);
     refreshCalendar();
@@ -100,16 +117,16 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
     if (event.type !== 'recurring' || !event.pattern_id) {
       return;
     }
-    await updateRecurringPattern(eventPlanId, event.pattern_id, {
-      start_date: newDate,
-    });
-    refreshCalendar();
+    // on failure the event stays on its day and the store says why
+    if (await updateRecurringPattern(eventPlanId, event.pattern_id, { start_date: newDate })) {
+      refreshCalendar();
+    }
   };
 
   const refreshCalendar = () => {
     const year = calendarDate.getFullYear();
     const month = calendarDate.getMonth() + 1;
-    fetchCalendarMonth(eventPlanId, year, month);
+    void fetchCalendarMonth(eventPlanId, year, month); // catches its own errors
   };
 
   if (calendarLoading && !calendarMonthData) {
@@ -202,7 +219,7 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
             weeks={calendarMonthData.weeks}
             onAddEvent={handleAddEvent}
             onEventClick={handleEventClick}
-            onMoveEvent={handleMoveEvent}
+            onMoveEvent={(event, newDate) => void handleMoveEvent(event, newDate)}
           />
         )}
         {calendarViewType === 'week' && (
@@ -228,6 +245,7 @@ export function CalendarView({ eventPlanId }: CalendarViewProps) {
         <AddEventModal
           selectedDate={selectedDate}
           selectedEvent={selectedEvent}
+          pattern={selectedPattern}
           onClose={() => setShowAddEventModal(false)}
           onCreate={handleCreateEvent}
           onUpdate={handleUpdateEvent}
@@ -297,6 +315,8 @@ function CalendarDayCell({
   onMoveEvent: (event: CalendarEvent, newDate: string) => void;
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
+  // the service's is_today is today in UTC (tomorrow every evening in the Americas)
+  const isToday = day.date === localDateString();
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -330,7 +350,7 @@ function CalendarDayCell({
       className={`
         p-2 rounded-lg border transition-colors cursor-pointer group relative
         ${day.is_current_month ? 'bg-space-800 border-space-700' : 'bg-space-900/50 border-space-800'}
-        ${day.is_today ? 'ring-2 ring-accent border-accent' : ''}
+        ${isToday ? 'ring-2 ring-accent border-accent' : ''}
         ${day.is_weekend && day.is_current_month ? 'bg-space-800/50' : ''}
         ${isDragOver ? 'border-accent bg-accent/10' : 'hover:border-space-500'}
       `}
@@ -343,7 +363,7 @@ function CalendarDayCell({
         <span
           className={`
             text-sm font-medium
-            ${day.is_today ? 'text-accent' : day.is_current_month ? 'text-space-200' : 'text-space-500'}
+            ${isToday ? 'text-accent' : day.is_current_month ? 'text-space-200' : 'text-space-500'}
           `}
         >
           {day.day}
@@ -401,10 +421,10 @@ function WeekView({
     const endOfWeek = new Date(startOfWeek);
     endOfWeek.setDate(endOfWeek.getDate() + 6);
 
-    fetchCalendarEvents(
+    void fetchCalendarEvents( // catches its own errors
       eventPlanId,
-      startOfWeek.toISOString().split('T')[0],
-      endOfWeek.toISOString().split('T')[0]
+      localDateString(startOfWeek),
+      localDateString(endOfWeek)
     );
   }, [date, eventPlanId, fetchCalendarEvents]);
 
@@ -448,7 +468,7 @@ function WeekView({
     <div className="h-full">
       <div className="grid grid-cols-7 gap-2 h-full">
         {weekDays.map((day) => {
-          const dateKey = day.toISOString().split('T')[0];
+          const dateKey = localDateString(day);
           const dayEvents = eventsByDate[dateKey] || [];
           const isToday = new Date().toDateString() === day.toDateString();
 
@@ -512,8 +532,8 @@ function DayView({
   const { calendarEvents, fetchCalendarEvents, calendarLoading } = useEventPlanningStore();
 
   useEffect(() => {
-    const dateStr = date.toISOString().split('T')[0];
-    fetchCalendarEvents(eventPlanId, dateStr, dateStr);
+    const dateStr = localDateString(date);
+    void fetchCalendarEvents(eventPlanId, dateStr, dateStr); // catches its own errors
   }, [date, eventPlanId, fetchCalendarEvents]);
 
   if (calendarLoading) {
@@ -531,7 +551,7 @@ function DayView({
     year: 'numeric',
   });
 
-  const dateKey = date.toISOString().split('T')[0];
+  const dateKey = localDateString(date);
 
   return (
     <div className="max-w-3xl mx-auto">
@@ -675,6 +695,7 @@ function CalendarEventItem({
 function AddEventModal({
   selectedDate,
   selectedEvent,
+  pattern,
   onClose,
   onCreate,
   onUpdate,
@@ -682,24 +703,25 @@ function AddEventModal({
 }: {
   selectedDate: string | null;
   selectedEvent: CalendarEvent | null;
+  /** selectedEvent's stored series (null until the patterns have loaded) */
+  pattern: RecurringPattern | null;
   onClose: () => void;
   onCreate: (data: RecurringPatternCreateInput) => Promise<void>;
   onUpdate: (event: CalendarEvent, data: Partial<RecurringPatternCreateInput>) => Promise<void>;
   onDelete: (event: CalendarEvent) => Promise<void>;
 }) {
-  // Determine initial values based on selected event
-  const eventStartDate = selectedEvent?.start_date?.split('T')[0] || selectedDate || new Date().toISOString().split('T')[0];
-  const eventRecurrenceType = selectedEvent?.metadata?.recurrence_type as 'daily' | 'weekly' | 'monthly' | 'yearly' | undefined;
+  // A new event starts on the clicked day (an existing one: startEditing)
+  const initialDate = selectedDate || localDateString();
 
-  const [title, setTitle] = useState(selectedEvent?.title || '');
-  const [description, setDescription] = useState(selectedEvent?.description || '');
-  const [startDate, setStartDate] = useState(eventStartDate);
-  const [endDate, setEndDate] = useState(eventStartDate);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [startDate, setStartDate] = useState(initialDate);
+  const [endDate, setEndDate] = useState(initialDate);
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('10:00');
-  const [allDay, setAllDay] = useState(selectedEvent?.all_day ?? false);
-  const [isRecurring, setIsRecurring] = useState(selectedEvent?.is_recurring ?? false);
-  const [recurrenceType, setRecurrenceType] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>(eventRecurrenceType || 'weekly');
+  const [allDay, setAllDay] = useState(false);
+  const [isRecurring, setIsRecurring] = useState(false);
+  const [recurrenceType, setRecurrenceType] = useState<Exclude<RecurrenceType, 'none'>>('weekly');
   const [recurrenceInterval, setRecurrenceInterval] = useState(1);
   const [recurrenceEndDate, setRecurrenceEndDate] = useState('');
   const [saving, setSaving] = useState(false);
@@ -708,8 +730,34 @@ function AddEventModal({
   const [isEditMode, setIsEditMode] = useState(false);
 
   const isViewingEvent = !!selectedEvent && !isEditMode;
-  const canEdit = selectedEvent?.type === 'recurring' && selectedEvent?.pattern_id;
-  const canDelete = selectedEvent?.type === 'recurring' && selectedEvent?.pattern_id;
+  // Saving rewrites the whole series, so the form starts from the stored pattern. It started
+  // from the clicked occurrence, which carries only its own date (all_day, no end, no interval,
+  // no times): saving moved the series start to that occurrence, reset "every 2 weeks" to 1 and
+  // the times to 09:00-10:00, and "Until" always read empty (so a stored end date could be
+  // neither seen nor cleared).
+  const canEdit = selectedEvent?.type === 'recurring' && !!pattern;
+  const canDelete = selectedEvent?.type === 'recurring' && !!selectedEvent.pattern_id;
+
+  const startEditing = () => {
+    if (!pattern) return;
+    const template = pattern.event_template ?? {};
+    const type = pattern.recurrence_type;
+    // the API's date casts come back as midnight UTC ('2026-12-01T00:00:00.000000Z')
+    const start = toDateInput(pattern.start_date) || toDateInput(selectedEvent?.start_date) || initialDate;
+    const end = toDateInput(pattern.end_date);
+    setTitle(template.title || pattern.name);
+    setDescription(template.description || '');
+    setStartDate(start);
+    setEndDate((type === 'none' && end) || start);
+    setStartTime(template.start_time?.slice(0, 5) || '09:00');
+    setEndTime(template.end_time?.slice(0, 5) || '10:00');
+    setAllDay(!template.start_time);
+    setIsRecurring(type !== 'none');
+    if (type !== 'none') setRecurrenceType(type);
+    setRecurrenceInterval(pattern.interval_value || 1);
+    setRecurrenceEndDate(type !== 'none' ? end : '');
+    setIsEditMode(true);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -722,10 +770,14 @@ function AddEventModal({
         recurrence_type: isRecurring ? recurrenceType : 'none',
         interval_value: isRecurring ? recurrenceInterval : 1,
         start_date: startDate,
-        // For recurring events: use recurrenceEndDate if set, otherwise undefined (infinite)
-        // For non-recurring: use the end date (same as start for one-time events)
-        end_date: isRecurring ? (recurrenceEndDate || undefined) : endDate,
+        // Recurring: "Until" if set, else no end. On edit an empty "Until" is null: the form
+        // shows the stored date, and the API keeps a missing field (`|| undefined` left a
+        // cleared date in place). One-time: the end date (the start for a one-day event).
+        end_date: isRecurring ? (recurrenceEndDate || (isEditMode ? null : undefined)) : endDate,
         event_template: {
+          // the template is stored whole: on edit keep its fields the form does not show
+          // (duration, location, tags...)
+          ...(isEditMode ? (pattern?.event_template ?? {}) : {}),
           title: title.trim(),
           description: description.trim() || undefined,
           start_time: allDay ? undefined : startTime,
@@ -769,7 +821,7 @@ function AddEventModal({
           <div className="flex items-center gap-2">
             {canEdit && isViewingEvent && (
               <button
-                onClick={() => setIsEditMode(true)}
+                onClick={startEditing}
                 className="p-2 text-accent hover:bg-accent/20 rounded transition-colors"
                 title="Edit event"
               >
@@ -799,7 +851,7 @@ function AddEventModal({
             </p>
             <div className="flex gap-2">
               <button
-                onClick={handleDelete}
+                onClick={() => void handleDelete()}
                 disabled={deleting}
                 className="px-3 py-1.5 bg-red-500 hover:bg-red-600 text-white rounded text-sm disabled:opacity-50"
               >
@@ -828,7 +880,8 @@ function AddEventModal({
             <div className="space-y-2 text-sm">
               <div className="flex items-center gap-2 text-space-300">
                 <Calendar size={16} className="text-space-500" />
-                <span>{new Date(selectedEvent.start_date).toLocaleDateString('en-US', {
+                {/* a plan without a start time sends a bare 'YYYY-MM-DD', which new Date() reads as UTC midnight (the day before here) */}
+                <span>{(parseDateInput(toDateInput(selectedEvent.start_date)) ?? new Date(selectedEvent.start_date)).toLocaleDateString('en-US', {
                   weekday: 'long',
                   year: 'numeric',
                   month: 'long',
@@ -853,7 +906,7 @@ function AddEventModal({
             <div className="pt-4 border-t border-space-700 flex gap-2">
               {canEdit && (
                 <button
-                  onClick={() => setIsEditMode(true)}
+                  onClick={startEditing}
                   className="flex-1 px-4 py-2 bg-accent hover:bg-accent-dark text-white rounded-lg transition-colors flex items-center justify-center gap-2"
                 >
                   <Pencil size={16} />
@@ -872,7 +925,7 @@ function AddEventModal({
 
         {/* Form for New/Edit Events */}
         {(!selectedEvent || isEditMode) && (
-        <form onSubmit={handleSubmit} className="p-4 space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-4 space-y-4">
           {/* Title */}
           <div>
             <label className="block text-sm font-medium text-space-300 mb-1">Title *</label>
@@ -916,6 +969,7 @@ function AddEventModal({
               <label className="block text-sm font-medium text-space-300 mb-1">Start Date</label>
               <input
                 type="date"
+                max={DATE_INPUT_MAX}
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
                 className="w-full px-3 py-2 bg-space-900 border border-space-600 rounded-lg focus:outline-none focus:border-accent"
@@ -940,6 +994,7 @@ function AddEventModal({
               <label className="block text-sm font-medium text-space-300 mb-1">End Date</label>
               <input
                 type="date"
+                max={DATE_INPUT_MAX}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="w-full px-3 py-2 bg-space-900 border border-space-600 rounded-lg focus:outline-none focus:border-accent"
@@ -1005,6 +1060,7 @@ function AddEventModal({
                   <label className="block text-sm text-space-400 mb-1">Until (optional)</label>
                   <input
                     type="date"
+                    max={DATE_INPUT_MAX}
                     value={recurrenceEndDate}
                     onChange={(e) => setRecurrenceEndDate(e.target.value)}
                     className="w-full px-3 py-2 bg-space-900 border border-space-600 rounded-lg focus:outline-none focus:border-accent"

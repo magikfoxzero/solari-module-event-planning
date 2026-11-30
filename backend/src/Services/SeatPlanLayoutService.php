@@ -5,6 +5,10 @@ namespace NewSolari\EventPlanning\Services;
 use NewSolari\EventPlanning\Models\SeatPlan;
 use NewSolari\EventPlanning\Models\SeatTable;
 
+/**
+ * @phpstan-type TablePosition array{x: float|int, y: float|int}
+ * @phpstan-type SeatPosition array{seat_number: int, x: float|int, y: float|int}
+ */
 class SeatPlanLayoutService
 {
     /**
@@ -38,6 +42,8 @@ class SeatPlanLayoutService
 
     /**
      * Generate positions for a banquet layout (scattered round tables).
+     *
+     * @return list<TablePosition>
      */
     public function generateBanquetLayout(int $count): array
     {
@@ -66,6 +72,8 @@ class SeatPlanLayoutService
 
     /**
      * Generate positions for a theater layout (rows facing forward).
+     *
+     * @return list<TablePosition>
      */
     public function generateTheaterLayout(int $count): array
     {
@@ -95,6 +103,8 @@ class SeatPlanLayoutService
 
     /**
      * Generate positions for a classroom layout (tables in rows).
+     *
+     * @return list<TablePosition>
      */
     public function generateClassroomLayout(int $count): array
     {
@@ -121,6 +131,8 @@ class SeatPlanLayoutService
 
     /**
      * Generate positions for a conference layout (tables around central space).
+     *
+     * @return list<TablePosition>
      */
     public function generateConferenceLayout(int $count): array
     {
@@ -149,6 +161,8 @@ class SeatPlanLayoutService
 
     /**
      * Generate positions for a simple grid layout.
+     *
+     * @return list<TablePosition>
      */
     public function generateGridLayout(int $count): array
     {
@@ -173,6 +187,9 @@ class SeatPlanLayoutService
 
     /**
      * Auto-assign guests to tables based on capacity.
+     *
+     * @param list<string> $guestIds person ids ($byPerson) or guest names
+     * @return array{assigned: int, remaining: int, assignments: list<\NewSolari\EventPlanning\Models\SeatAssignment>}
      */
     public function autoAssignGuests(
         SeatPlan $seatPlan,
@@ -231,6 +248,8 @@ class SeatPlanLayoutService
 
     /**
      * Calculate preset seat positions for a table based on its shape.
+     *
+     * @return list<SeatPosition>
      */
     public function calculatePresetSeatPositions(SeatTable $table): array
     {
@@ -244,6 +263,8 @@ class SeatPlanLayoutService
 
     /**
      * Round table: seats evenly distributed around the circumference.
+     *
+     * @return list<SeatPosition>
      */
     private function calculateRoundTableSeats(SeatTable $table): array
     {
@@ -268,6 +289,8 @@ class SeatPlanLayoutService
 
     /**
      * Rectangular table: seats along the top and bottom edges.
+     *
+     * @return list<SeatPosition>
      */
     private function calculateRectangularTableSeats(SeatTable $table): array
     {
@@ -300,6 +323,8 @@ class SeatPlanLayoutService
 
     /**
      * Square table: seats distributed across all four sides.
+     *
+     * @return list<SeatPosition>
      */
     private function calculateSquareTableSeats(SeatTable $table): array
     {
@@ -339,6 +364,8 @@ class SeatPlanLayoutService
 
     /**
      * Get resolved seat positions for a table (merging presets with custom positions).
+     *
+     * @return list<array{seat_number: int, is_custom: bool, x: float|int, y: float|int, assignment: \NewSolari\EventPlanning\Models\SeatAssignment|null}>
      */
     public function getResolvedSeatPositions(SeatTable $table): array
     {
@@ -393,13 +420,16 @@ class SeatPlanLayoutService
     }
 
     /**
-     * Calculate statistics for a seat plan.
+     * Calculate statistics for a seat plan. The totals are Collection::sum()s of callbacks that
+     * return ints (sum('capacity') is untyped).
+     *
+     * @return array{total_tables: int, total_capacity: int, total_assigned: int, total_available: int, total_checked_in: int, occupancy_rate: float|int, check_in_rate: float|int, rsvp_counts: array<string, int>, tables: \Illuminate\Support\Collection<int, array{record_id: string, name: string, capacity: int, assigned: int, available: int, checked_in: int}>}
      */
     public function calculateStats(SeatPlan $seatPlan): array
     {
         $tables = $seatPlan->tables()->with('assignments')->get();
 
-        $totalCapacity = $tables->sum('capacity');
+        $totalCapacity = $tables->sum(fn (SeatTable $t): int => $t->capacity);
         $totalAssigned = $tables->sum(fn($t) => $t->assignments->count());
         $totalCheckedIn = $tables->sum(fn($t) => $t->assignments->where('checked_in', true)->count());
 

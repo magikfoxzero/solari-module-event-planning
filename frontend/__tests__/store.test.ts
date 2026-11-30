@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useEventPlanningStore } from '../store';
-import type { EventPlan, EventPlanNode, EventPlanConnection, EventPlanStats, SeatPlan, SeatPlanStats } from '../types';
+import type { EventPlanStats } from '../types';
+import { defined } from '@/test/defined';
+import { makeConnection, makeEventPlan, makeNode, makeSeatPlan, makeSeatPlanStats } from './fixtures';
 
 // Mock the event planning API
 vi.mock('@/modules/event-planning/api', () => ({
@@ -91,16 +93,8 @@ describe('eventPlanningStore', () => {
 
   describe('fetchEventPlans', () => {
     it('should fetch event plans successfully', async () => {
-      const mockEventPlans: EventPlan[] = [
-        {
-          record_id: 'ep-1',
-          partition_id: 'partition-1',
-          title: 'Test Event',
-          status: 'planning',
-          event_type: 'wedding',
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        },
+      const mockEventPlans = [
+        makeEventPlan({ record_id: 'ep-1', title: 'Test Event', status: 'planning', event_type: 'wedding' }),
       ];
 
       vi.mocked(eventPlanningApi.listEventPlans).mockResolvedValue({
@@ -133,7 +127,7 @@ describe('eventPlanningStore', () => {
     });
 
     it('should set loading state during fetch', async () => {
-      let resolvePromise: (value: Awaited<ReturnType<typeof eventPlanningApi.listEventPlans>>) => void;
+      let resolvePromise: ((value: Awaited<ReturnType<typeof eventPlanningApi.listEventPlans>>) => void) | undefined;
       vi.mocked(eventPlanningApi.listEventPlans).mockImplementation(
         () => new Promise((resolve) => {
           resolvePromise = resolve;
@@ -145,7 +139,7 @@ describe('eventPlanningStore', () => {
 
       expect(useEventPlanningStore.getState().loading).toBe(true);
 
-      resolvePromise!({ data: [], total: 0, per_page: 20, current_page: 1, last_page: 1 });
+      defined(resolvePromise, 'the pending list request')({ data: [], total: 0, per_page: 20, current_page: 1, last_page: 1 });
       await fetchPromise;
 
       expect(useEventPlanningStore.getState().loading).toBe(false);
@@ -154,9 +148,8 @@ describe('eventPlanningStore', () => {
 
   describe('fetchEventPlan', () => {
     it('should fetch single event plan successfully', async () => {
-      const mockEventPlan: EventPlan = {
+      const mockEventPlan = makeEventPlan({
         record_id: 'ep-1',
-        partition_id: 'partition-1',
         title: 'Test Event',
         status: 'planning',
         event_type: 'wedding',
@@ -164,9 +157,7 @@ describe('eventPlanningStore', () => {
         nodes: [],
         connections: [],
         drawings: [],
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       vi.mocked(eventPlanningApi.getEventPlan).mockResolvedValue(mockEventPlan);
 
@@ -192,15 +183,12 @@ describe('eventPlanningStore', () => {
 
   describe('createEventPlan', () => {
     it('should create event plan and add to list', async () => {
-      const newEventPlan: EventPlan = {
+      const newEventPlan = makeEventPlan({
         record_id: 'ep-new',
-        partition_id: 'partition-1',
         title: 'New Event',
         status: 'planning',
         event_type: 'conference',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       vi.mocked(eventPlanningApi.createEventPlan).mockResolvedValue(newEventPlan);
 
@@ -218,21 +206,18 @@ describe('eventPlanningStore', () => {
 
   describe('updateEventPlan', () => {
     it('should update event plan in list', async () => {
-      const existingEventPlan: EventPlan = {
+      const existingEventPlan = makeEventPlan({
         record_id: 'ep-1',
-        partition_id: 'partition-1',
         title: 'Original Title',
         status: 'planning',
         event_type: 'wedding',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
-      const updatedEventPlan: EventPlan = {
+      const updatedEventPlan = makeEventPlan({
         ...existingEventPlan,
         title: 'Updated Title',
         status: 'active',
-      };
+      });
 
       useEventPlanningStore.setState({ eventPlans: [existingEventPlan] });
       vi.mocked(eventPlanningApi.updateEventPlan).mockResolvedValue(updatedEventPlan);
@@ -240,23 +225,19 @@ describe('eventPlanningStore', () => {
       const { updateEventPlan } = useEventPlanningStore.getState();
       await updateEventPlan('ep-1', { title: 'Updated Title', status: 'active' });
 
-      const state = useEventPlanningStore.getState();
-      expect(state.eventPlans[0].title).toBe('Updated Title');
-      expect(state.eventPlans[0].status).toBe('active');
+      // the list holds the API's record
+      expect(useEventPlanningStore.getState().eventPlans).toEqual([updatedEventPlan]);
     });
 
     it('should update currentEventPlan if it matches', async () => {
-      const currentPlan: EventPlan = {
+      const currentPlan = makeEventPlan({
         record_id: 'ep-1',
-        partition_id: 'partition-1',
         title: 'Original Title',
         status: 'planning',
         event_type: 'wedding',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
-      const updatedPlan: EventPlan = {
+      const updatedPlan = {
         ...currentPlan,
         title: 'Updated Title',
       };
@@ -277,15 +258,12 @@ describe('eventPlanningStore', () => {
 
   describe('deleteEventPlan', () => {
     it('should remove event plan from list', async () => {
-      const eventPlan: EventPlan = {
+      const eventPlan = makeEventPlan({
         record_id: 'ep-to-delete',
-        partition_id: 'partition-1',
         title: 'Event to Delete',
         status: 'planning',
         event_type: 'party',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       useEventPlanningStore.setState({ eventPlans: [eventPlan] });
       vi.mocked(eventPlanningApi.deleteEventPlan).mockResolvedValue(undefined);
@@ -299,15 +277,12 @@ describe('eventPlanningStore', () => {
     });
 
     it('should clear currentEventPlan if it matches deleted id', async () => {
-      const eventPlan: EventPlan = {
+      const eventPlan = makeEventPlan({
         record_id: 'ep-current',
-        partition_id: 'partition-1',
         title: 'Current Event',
         status: 'planning',
         event_type: 'meeting',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       useEventPlanningStore.setState({
         eventPlans: [eventPlan],
@@ -354,9 +329,8 @@ describe('eventPlanningStore', () => {
 
   describe('node actions', () => {
     it('should add node to list', async () => {
-      const mockNode: EventPlanNode = {
+      const mockNode = makeNode({
         record_id: 'node-1',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         entity_type: 'person',
         entity_id: 'person-1',
@@ -367,9 +341,7 @@ describe('eventPlanningStore', () => {
         z_index: 0,
         is_pinned: false,
         is_collapsed: false,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       vi.mocked(eventPlanningApi.createNode).mockResolvedValue(mockNode);
 
@@ -399,9 +371,8 @@ describe('eventPlanningStore', () => {
     });
 
     it('should update node in list', async () => {
-      const existingNode: EventPlanNode = {
+      const existingNode = makeNode({
         record_id: 'node-1',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         entity_type: 'person',
         entity_id: 'person-1',
@@ -412,11 +383,9 @@ describe('eventPlanningStore', () => {
         z_index: 0,
         is_pinned: false,
         is_collapsed: false,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
-      const updatedNode: EventPlanNode = {
+      const updatedNode = {
         ...existingNode,
         x: 200,
         y: 300,
@@ -429,16 +398,13 @@ describe('eventPlanningStore', () => {
       const { updateNode } = useEventPlanningStore.getState();
       await updateNode('ep-1', 'node-1', { x: 200, y: 300, is_pinned: true });
 
-      const state = useEventPlanningStore.getState();
-      expect(state.nodes[0].x).toBe(200);
-      expect(state.nodes[0].y).toBe(300);
-      expect(state.nodes[0].is_pinned).toBe(true);
+      // the list holds the API's record
+      expect(useEventPlanningStore.getState().nodes).toEqual([updatedNode]);
     });
 
     it('should delete node and associated connections', async () => {
-      const node1: EventPlanNode = {
+      const node1 = makeNode({
         record_id: 'node-1',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         entity_type: 'person',
         entity_id: 'person-1',
@@ -449,32 +415,20 @@ describe('eventPlanningStore', () => {
         z_index: 0,
         is_pinned: false,
         is_collapsed: false,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
-      const node2: EventPlanNode = {
+      const node2 = {
         ...node1,
         record_id: 'node-2',
         entity_id: 'person-2',
       };
 
-      const connection: EventPlanConnection = {
+      const connection = makeConnection({
         record_id: 'conn-1',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         from_node_id: 'node-1',
         to_node_id: 'node-2',
-        from_side: 'right',
-        to_side: 'left',
-        style: 'solid',
-        path_type: 'curved',
-        color: '#000000',
-        thickness: 2,
-        arrow_type: 'none',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       useEventPlanningStore.setState({
         nodes: [node1, node2],
@@ -496,22 +450,12 @@ describe('eventPlanningStore', () => {
 
   describe('connection actions', () => {
     it('should add connection to list', async () => {
-      const mockConnection: EventPlanConnection = {
+      const mockConnection = makeConnection({
         record_id: 'conn-1',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         from_node_id: 'node-1',
         to_node_id: 'node-2',
-        from_side: 'right',
-        to_side: 'left',
-        style: 'solid',
-        path_type: 'curved',
-        color: '#000000',
-        thickness: 2,
-        arrow_type: 'none',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       vi.mocked(eventPlanningApi.createConnection).mockResolvedValue(mockConnection);
 
@@ -527,22 +471,12 @@ describe('eventPlanningStore', () => {
     });
 
     it('should delete connection', async () => {
-      const connection: EventPlanConnection = {
+      const connection = makeConnection({
         record_id: 'conn-to-delete',
-        partition_id: 'partition-1',
         event_plan_id: 'ep-1',
         from_node_id: 'node-1',
         to_node_id: 'node-2',
-        from_side: 'right',
-        to_side: 'left',
-        style: 'solid',
-        path_type: 'curved',
-        color: '#000000',
-        thickness: 2,
-        arrow_type: 'none',
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
-      };
+      });
 
       useEventPlanningStore.setState({
         connections: [connection],
@@ -614,9 +548,9 @@ describe('eventPlanningStore', () => {
 
     it('should clear current event plan', () => {
       useEventPlanningStore.setState({
-        currentEventPlan: { record_id: 'ep-1' } as EventPlan,
-        nodes: [{ record_id: 'node-1' } as EventPlanNode],
-        connections: [{ record_id: 'conn-1' } as EventPlanConnection],
+        currentEventPlan: makeEventPlan({ record_id: 'ep-1' }),
+        nodes: [makeNode({ record_id: 'node-1' })],
+        connections: [makeConnection({ record_id: 'conn-1' })],
         drawings: [],
         selectedNodeIds: ['node-1'],
         selectedConnectionId: 'conn-1',
@@ -728,8 +662,8 @@ describe('eventPlanningStore', () => {
 
     it('should clear seat plan', () => {
       useEventPlanningStore.setState({
-        currentSeatPlan: { record_id: 'sp-1' } as unknown as SeatPlan,
-        seatPlanStats: { total_seats: 100 } as unknown as SeatPlanStats,
+        currentSeatPlan: makeSeatPlan({ record_id: 'sp-1' }),
+        seatPlanStats: makeSeatPlanStats({ total_capacity: 100 }),
         selectedTableId: 'table-1',
       });
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { LoadingRocket } from '@/components/common/LoadingRocket';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
 import type { CalendarEvent } from '@/modules/event-planning/types';
+import { parseDateInput, parseLocalDateTime } from '@/utils/datetimeLocal';
 import {
   ChevronLeft,
   ChevronRight,
@@ -30,7 +31,7 @@ export function TimelineView({ eventPlanId }: TimelineViewProps) {
   useEffect(() => {
     const year = calendarDate.getFullYear();
     const month = calendarDate.getMonth() + 1;
-    fetchCalendarMonth(eventPlanId, year, month);
+    void fetchCalendarMonth(eventPlanId, year, month); // catches its own errors
   }, [eventPlanId, calendarDate, fetchCalendarMonth]);
 
   // Get current month label
@@ -68,9 +69,10 @@ export function TimelineView({ eventPlanId }: TimelineViewProps) {
     useEventPlanningStore.getState().setCalendarDate(new Date());
   };
 
-  // Format date for display
+  // Format date for display. day.date is a calendar date ('YYYY-MM-DD'): new Date() of it is
+  // UTC midnight, the previous evening in the Americas (wrong day number, weekday and "today").
   const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
+    const date = parseDateInput(dateStr) ?? new Date(dateStr);
     return {
       day: date.getDate(),
       weekday: date.toLocaleDateString('en-US', { weekday: 'short' }),
@@ -81,7 +83,7 @@ export function TimelineView({ eventPlanId }: TimelineViewProps) {
   // Check if date is today
   const isToday = (dateStr: string) => {
     const today = new Date();
-    const date = new Date(dateStr);
+    const date = parseDateInput(dateStr) ?? new Date(dateStr);
     return (
       today.getFullYear() === date.getFullYear() &&
       today.getMonth() === date.getMonth() &&
@@ -228,6 +230,12 @@ export function TimelineView({ eventPlanId }: TimelineViewProps) {
 
 // Timeline Event Card
 function TimelineEventCard({ event }: { event: CalendarEvent }) {
+  // start_date is the event's wall-clock "YYYY-MM-DD HH:MM:SS" (19:00 at the event): read from
+  // its numbers, not new Date(), which is Invalid Date for it in older Safari / iOS WebViews
+  const start = !event.all_day ? parseLocalDateTime(event.start_date) : null;
+  // the plan's venue column (CalendarService puts it in metadata.venue)
+  const venue = event.metadata?.venue;
+
   return (
     <div
       className="p-3 rounded-lg border cursor-pointer hover:border-space-500 transition-colors"
@@ -271,25 +279,25 @@ function TimelineEventCard({ event }: { event: CalendarEvent }) {
             </span>
 
             {/* Venue */}
-            {event.metadata.venue && (
+            {venue && (
               <span className="flex items-center gap-1 text-space-400">
                 <MapPin size={12} />
-                {event.metadata.venue}
+                {venue}
               </span>
             )}
 
             {/* Status */}
-            {event.metadata.status && (
+            {event.metadata?.status && (
               <span className="text-space-400 capitalize">
                 {event.metadata.status.replace('_', ' ')}
               </span>
             )}
 
             {/* Time if not all day */}
-            {!event.all_day && event.start_date && (
+            {start && (
               <span className="flex items-center gap-1 text-space-400">
                 <Clock size={12} />
-                {new Date(event.start_date).toLocaleTimeString('en-US', {
+                {start.toLocaleTimeString('en-US', {
                   hour: 'numeric',
                   minute: '2-digit',
                 })}

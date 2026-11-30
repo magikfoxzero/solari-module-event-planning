@@ -2,6 +2,8 @@ import { useEffect, useState, useMemo, useRef } from 'react';
 import { LoadingRocket } from '@/components/common/LoadingRocket';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
 import { confirmAction } from '@/store/uiStore';
+import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/utils/errorUtils';
 import type { SeatTable, SeatAssignment, LayoutType, TableType } from '@/modules/event-planning/types';
 import { LAYOUT_TYPE_LABELS, TABLE_TYPE_LABELS, RSVP_STATUS_INFO } from '@/modules/event-planning/types';
 import { SeatVisualizer, SeatLegend } from './SeatVisualizer';
@@ -55,25 +57,29 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
 
   // Fetch seat plans on mount
   useEffect(() => {
-    fetchSeatPlans(eventPlanId);
+    void fetchSeatPlans(eventPlanId); // catches its own errors
   }, [eventPlanId, fetchSeatPlans]);
 
   // Load first seat plan if available
   useEffect(() => {
-    if (seatPlans.length > 0 && !selectedPlanId) {
+    const firstPlan = seatPlans[0];
+    if (firstPlan && !selectedPlanId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setSelectedPlanId(seatPlans[0].record_id);
+      setSelectedPlanId(firstPlan.record_id);
     }
   }, [seatPlans, selectedPlanId]);
 
   // Fetch current seat plan when selected
   useEffect(() => {
     if (selectedPlanId) {
-      fetchSeatPlan(eventPlanId, selectedPlanId);
-      fetchSeatPlanStats(eventPlanId, selectedPlanId);
+      // both catch their own errors
+      void fetchSeatPlan(eventPlanId, selectedPlanId);
+      void fetchSeatPlanStats(eventPlanId, selectedPlanId);
     }
   }, [eventPlanId, selectedPlanId, fetchSeatPlan, fetchSeatPlanStats]);
 
+  // The store's actions that swallow a failure show it themselves and return null / false: the
+  // dialogs close only on success.
   const handleCreateSeatPlan = async (name: string, layoutType: LayoutType) => {
     const seatPlan = await createSeatPlan(eventPlanId, { name, layout_type: layoutType });
     if (seatPlan) {
@@ -84,19 +90,25 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
 
   const handleAddTable = async (name: string, tableType: TableType, capacity: number) => {
     if (!selectedPlanId) return;
-    await addTable(eventPlanId, selectedPlanId, {
+    const table = await addTable(eventPlanId, selectedPlanId, {
       name,
       table_type: tableType,
       capacity,
       x: 100 + Math.random() * 200,
       y: 100 + Math.random() * 200,
     });
-    setShowAddTableModal(false);
+    if (table) {
+      setShowAddTableModal(false);
+    }
   };
 
   const handleAutoArrange = async () => {
     if (!selectedPlanId) return;
-    await autoArrangeTables(eventPlanId, selectedPlanId);
+    try {
+      await autoArrangeTables(eventPlanId, selectedPlanId);
+    } catch (err) {
+      toast.error('Auto arrange failed', getErrorMessage(err, 'Failed to auto-arrange tables'));
+    }
   };
 
   const handleDeleteTable = async (tableId: string) => {
@@ -114,7 +126,11 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
 
   const handleCheckIn = async (assignmentId: string) => {
     if (!selectedPlanId) return;
-    await checkInGuest(eventPlanId, selectedPlanId, assignmentId);
+    try {
+      await checkInGuest(eventPlanId, selectedPlanId, assignmentId);
+    } catch (err) {
+      toast.error('Check-in failed', getErrorMessage(err, 'Failed to check in guest'));
+    }
   };
 
   const handleDeleteAssignment = async (assignmentId: string) => {
@@ -122,12 +138,13 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
     await deleteAssignment(eventPlanId, selectedPlanId, assignmentId);
   };
 
+  // these two rethrow (the catches only logged: the seat snapped back with no word)
   const handleSeatPositionUpdate = async (tableId: string, seatNumber: number, x: number, y: number) => {
     if (!selectedPlanId) return;
     try {
       await updateTableSeatPosition(eventPlanId, selectedPlanId, tableId, seatNumber, x, y);
     } catch (error) {
-      console.error('Failed to update seat position:', error);
+      toast.error('Move seat failed', getErrorMessage(error, 'Failed to update seat position'));
     }
   };
 
@@ -136,7 +153,7 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
     try {
       await resetTableSeatPositions(eventPlanId, selectedPlanId, tableId);
     } catch (error) {
-      console.error('Failed to reset seat positions:', error);
+      toast.error('Reset seat positions failed', getErrorMessage(error, 'Failed to reset seat positions'));
     }
   };
 
@@ -149,13 +166,10 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
 
   const handleTableDragEnd = async (tableId: string, x: number, y: number) => {
     if (!selectedPlanId) return;
-    try {
-      await updateTablePositions(eventPlanId, selectedPlanId, [
-        { table_id: tableId, x, y },
-      ]);
-    } catch (error) {
-      console.error('Failed to update table position:', error);
-    }
+    // never rejects: on failure the store moves the table back and shows why
+    await updateTablePositions(eventPlanId, selectedPlanId, [
+      { table_id: tableId, x, y },
+    ]);
   };
 
   if (seatPlanLoading && !currentSeatPlan) {
@@ -264,7 +278,7 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
                   Add Table
                 </button>
                 <button
-                  onClick={handleAutoArrange}
+                  onClick={() => void handleAutoArrange()}
                   className="px-3 py-2 bg-space-800 hover:bg-space-700 border border-space-600 rounded-lg text-sm flex items-center gap-2"
                 >
                   <Move size={16} />
@@ -300,13 +314,15 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
                       table={table}
                       isSelected={selectedTableId === table.record_id}
                       onClick={() => !moveMode && selectTable(table.record_id)}
-                      onDelete={() => handleDeleteTable(table.record_id)}
-                      onSeatDragEnd={handleSeatPositionUpdate}
+                      onDelete={() => void handleDeleteTable(table.record_id)}
+                      onSeatDragEnd={(tableId, seatNumber, x, y) =>
+                        void handleSeatPositionUpdate(tableId, seatNumber, x, y)
+                      }
                       onSeatClick={handleSeatClick}
                       selectedSeatNumber={selectedTableId === table.record_id ? selectedSeatNumber : null}
                       showSeats={showSeats}
                       moveMode={moveMode}
-                      onTableDragEnd={handleTableDragEnd}
+                      onTableDragEnd={(tableId, x, y) => void handleTableDragEnd(tableId, x, y)}
                     />
                   ))}
 
@@ -333,10 +349,10 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
                   table={currentSeatPlan.tables.find((t) => t.record_id === selectedTableId)}
                   eventPlanId={eventPlanId}
                   planId={currentSeatPlan.record_id}
-                  onCheckIn={handleCheckIn}
-                  onRemoveAssignment={handleDeleteAssignment}
+                  onCheckIn={(assignmentId) => void handleCheckIn(assignmentId)}
+                  onRemoveAssignment={(assignmentId) => void handleDeleteAssignment(assignmentId)}
                   onAddAssignment={() => setShowAssignModal(true)}
-                  onResetPositions={() => handleApplyPresetPositions(selectedTableId)}
+                  onResetPositions={() => void handleApplyPresetPositions(selectedTableId)}
                 />
               ) : (
                 <div className="p-4 text-center text-space-400">
@@ -364,14 +380,14 @@ export function SeatPlannerView({ eventPlanId }: SeatPlannerViewProps) {
       {showCreateModal && (
         <CreateSeatPlanModal
           onClose={() => setShowCreateModal(false)}
-          onCreate={handleCreateSeatPlan}
+          onCreate={(name, layoutType) => void handleCreateSeatPlan(name, layoutType)}
         />
       )}
 
       {showAddTableModal && (
         <AddTableModal
           onClose={() => setShowAddTableModal(false)}
-          onAdd={handleAddTable}
+          onAdd={(name, tableType, capacity) => void handleAddTable(name, tableType, capacity)}
         />
       )}
 
@@ -916,14 +932,17 @@ function AssignGuestModal({
     if (!guestName.trim()) return;
 
     setLoading(true);
-    await addAssignment(eventPlanId, planId, {
+    // never rejects: on failure the store shows why and returns null, and the dialog stays open
+    const assignment = await addAssignment(eventPlanId, planId, {
       seat_table_id: tableId,
       guest_name: guestName.trim(),
-      guest_email: guestEmail.trim() || undefined,
+      guest_email: guestEmail.trim() || undefined, // create only: missing = no email
       seat_number: seatNumber,
     });
     setLoading(false);
-    onClose();
+    if (assignment) {
+      onClose();
+    }
   };
 
   const availableSeats = useMemo(() => {
@@ -939,7 +958,7 @@ function AssignGuestModal({
       <div className="bg-space-800 rounded-xl p-6 w-full max-w-md border border-space-700">
         <h3 className="text-xl font-semibold mb-4">Assign Guest to {table?.name}</h3>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="mb-4">
             <label className="block text-sm font-medium mb-2">Guest Name</label>
             <input

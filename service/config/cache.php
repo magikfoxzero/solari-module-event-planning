@@ -12,5 +12,9 @@ return [
             'serialize' => false,
         ],
     ],
-    'prefix' => env('CACHE_PREFIX', 'tags_cache_'),
+    // Each app needs its own prefix: all apps share one Redis database for cache. This was
+    // copied as 'tags_cache_' from the tags service, so tags, event-planning and
+    // investigations read and overwrote each other's entries (plugin registry, partition apps,
+    // rate-limit buckets).
+    'prefix' => env('CACHE_PREFIX', 'event_planning_cache_'),
 ];

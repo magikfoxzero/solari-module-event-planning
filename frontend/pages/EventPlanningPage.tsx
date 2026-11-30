@@ -2,9 +2,13 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { LoadingRocket } from '@/components/common/LoadingRocket';
 import { formatDate } from '@/utils/formatters';
+import { parseDateInput, toDateInput } from '@/utils/datetimeLocal';
 import { EventPlanFormModal } from './components/EventPlanFormModal';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
 import { confirmAction } from '@/store/uiStore';
+import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/utils/errorUtils';
+import { lookupTable } from '@/utils/lookupTable';
 import { useDebounce } from '@/hooks';
 import { DEBOUNCE } from '@/constants/ui';
 import type { EventPlan, EventPlanStatus } from '@/modules/event-planning/types';
@@ -35,7 +39,7 @@ const STATUS_CONFIG: Record<EventPlanStatus, { label: string; color: string; ico
 };
 
 // Event type configuration for display
-const EVENT_TYPE_CONFIG: Record<string, { label: string; color: string }> = {
+const EVENT_TYPE_CONFIG = lookupTable<{ label: string; color: string }>()({
   conference: { label: 'Conference', color: 'bg-indigo-500/20 text-indigo-400' },
   meeting: { label: 'Meeting', color: 'bg-cyan-500/20 text-cyan-400' },
   wedding: { label: 'Wedding', color: 'bg-pink-500/20 text-pink-400' },
@@ -44,7 +48,17 @@ const EVENT_TYPE_CONFIG: Record<string, { label: string; color: string }> = {
   social: { label: 'Social', color: 'bg-emerald-500/20 text-emerald-400' },
   fundraiser: { label: 'Fundraiser', color: 'bg-amber-500/20 text-amber-400' },
   other: { label: 'Other', color: 'bg-gray-500/20 text-gray-400' },
-};
+});
+
+// start_date is a calendar date ('YYYY-MM-DD'; older responses sent midnight UTC): show that
+// day, not the viewer's date of an instant (the day before west of UTC). The list read
+// event_date, which the API has never had, so it always showed '-'.
+function formatPlanDate(value: string | null | undefined): string {
+  const date = parseDateInput(toDateInput(value));
+  return date
+    ? date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })
+    : '-';
+}
 
 export function EventPlanningPage() {
   const {
@@ -85,7 +99,7 @@ export function EventPlanningPage() {
 
   // Load stats on mount
   useEffect(() => {
-    fetchStats();
+    void fetchStats(); // catches its own errors
   }, [fetchStats]);
 
   // Fetch event plans
@@ -98,7 +112,7 @@ export function EventPlanningPage() {
   }, [currentPage, debouncedSearch, statusFilter, fetchEventPlans]);
 
   useEffect(() => {
-    loadData();
+    void loadData(); // fetchEventPlans catches its own errors
   }, [loadData]);
 
   const handleAddEventPlan = () => {
@@ -136,6 +150,9 @@ export function EventPlanningPage() {
       await deleteEventPlan(eventPlan.record_id);
       await loadData();
       await fetchStats();
+    } catch (err) {
+      // the store has already rolled the row back
+      toast.error('Delete failed', getErrorMessage(err, 'Failed to delete event plan'));
     } finally {
       setDeletingId(null);
     }
@@ -357,7 +374,7 @@ export function EventPlanningPage() {
                       {getStatusBadge(eventPlan.status)}
                     </td>
                     <td className="p-4 text-space-300 text-sm">
-                      {eventPlan.event_date ? formatDate(eventPlan.event_date) : '-'}
+                      {formatPlanDate(eventPlan.start_date)}
                     </td>
                     <td className="p-4 text-space-300 text-sm">
                       {formatDate(eventPlan.created_at)}
@@ -379,7 +396,7 @@ export function EventPlanningPage() {
                           <LayoutGrid size={18} className="text-accent" />
                         </Link>
                         <button
-                          onClick={() => handleDeleteEventPlan(eventPlan)}
+                          onClick={() => void handleDeleteEventPlan(eventPlan)}
                           disabled={deletingId === eventPlan.record_id}
                           className="p-2 hover:bg-red-500/20 rounded-lg transition-colors disabled:opacity-50"
                           title="Delete Event Plan"

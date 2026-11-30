@@ -25,6 +25,24 @@ import type {
   SeatPlanStats,
 } from './types';
 import * as eventPlanningApi from './api';
+import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/utils/errorUtils';
+
+/**
+ * Nothing in the module renders `error`, so an action that swallowed its failure (set `error`,
+ * returned null / nothing) left the user with no word, and its callers had nothing to check: the
+ * Calendar's Add Event dialog closed as if the event had been created, a table or guest silently
+ * was not added, a dragged table snapped back. Such an action now shows the failure here, once
+ * (its callers check the returned record / boolean and do not toast), and returns it for `error`.
+ * The actions that rethrow (createEventPlan, updateEventPlan, deleteEventPlan, bulkAddNodes,
+ * autoArrangeTables, updateTableSeatPosition, resetTableSeatPositions, checkInGuest, undoCheckIn)
+ * leave the message to their callers, which catch them.
+ */
+function showFailure(title: string, err: unknown, fallback: string): string {
+  const message = getErrorMessage(err, fallback);
+  toast.error(title, message);
+  return message;
+}
 
 interface EventPlanningState {
   // List state
@@ -81,7 +99,8 @@ interface EventPlanningState {
   seatPlanStats: SeatPlanStats | null;
   selectedTableId: string | null;
 
-  // Actions
+  // Actions (the mutations that swallow their failure show it and return the record / null or
+  // true / false: see showFailure)
   fetchEventPlans: (params?: { page?: number; status?: string; search?: string }) => Promise<void>;
   fetchEventPlan: (id: string) => Promise<EventPlan | null>;
   createEventPlan: (data: EventPlanCreateInput) => Promise<EventPlan>;
@@ -92,19 +111,19 @@ interface EventPlanningState {
   // Canvas actions
   fetchGraphData: (eventPlanId: string) => Promise<void>;
   addNode: (eventPlanId: string, data: NodeCreateInput) => Promise<EventPlanNode | null>;
-  updateNode: (eventPlanId: string, nodeId: string, data: Partial<NodeCreateInput>) => Promise<void>;
-  deleteNode: (eventPlanId: string, nodeId: string) => Promise<void>;
+  updateNode: (eventPlanId: string, nodeId: string, data: Partial<NodeCreateInput>) => Promise<boolean>;
+  deleteNode: (eventPlanId: string, nodeId: string) => Promise<boolean>;
   bulkAddNodes: (eventPlanId: string, nodes: { entity_type: string; entity_id: string }[]) => Promise<void>;
-  updateNodePositions: (eventPlanId: string, positions: { node_id: string; x: number; y: number }[]) => Promise<void>;
+  updateNodePositions: (eventPlanId: string, positions: { node_id: string; x: number; y: number }[]) => Promise<boolean>;
 
   // Connection actions
   addConnection: (eventPlanId: string, data: ConnectionCreateInput) => Promise<EventPlanConnection | null>;
-  updateConnection: (eventPlanId: string, connectionId: string, data: Partial<ConnectionCreateInput>) => Promise<void>;
-  deleteConnection: (eventPlanId: string, connectionId: string) => Promise<void>;
+  updateConnection: (eventPlanId: string, connectionId: string, data: Partial<ConnectionCreateInput>) => Promise<boolean>;
+  deleteConnection: (eventPlanId: string, connectionId: string) => Promise<boolean>;
 
   // Drawing actions
   addDrawing: (eventPlanId: string, data: DrawingCreateInput) => Promise<EventPlanDrawing | null>;
-  deleteDrawing: (eventPlanId: string, drawingId: string) => Promise<void>;
+  deleteDrawing: (eventPlanId: string, drawingId: string) => Promise<boolean>;
 
   // Calendar actions
   fetchCalendarMonth: (eventPlanId: string, year: number, month: number) => Promise<void>;
@@ -116,30 +135,30 @@ interface EventPlanningState {
   // Recurring pattern actions
   fetchRecurringPatterns: (eventPlanId: string) => Promise<void>;
   createRecurringPattern: (eventPlanId: string, data: RecurringPatternCreateInput) => Promise<RecurringPattern | null>;
-  updateRecurringPattern: (eventPlanId: string, patternId: string, data: Partial<RecurringPatternCreateInput>) => Promise<void>;
-  deleteRecurringPattern: (eventPlanId: string, patternId: string) => Promise<void>;
+  updateRecurringPattern: (eventPlanId: string, patternId: string, data: Partial<RecurringPatternCreateInput>) => Promise<boolean>;
+  deleteRecurringPattern: (eventPlanId: string, patternId: string) => Promise<boolean>;
 
   // Seat plan actions
   fetchSeatPlans: (eventPlanId: string) => Promise<void>;
   fetchSeatPlan: (eventPlanId: string, planId: string) => Promise<SeatPlan | null>;
   createSeatPlan: (eventPlanId: string, data: SeatPlanCreateInput) => Promise<SeatPlan | null>;
-  updateSeatPlan: (eventPlanId: string, planId: string, data: Partial<SeatPlanCreateInput>) => Promise<void>;
-  deleteSeatPlan: (eventPlanId: string, planId: string) => Promise<void>;
+  updateSeatPlan: (eventPlanId: string, planId: string, data: Partial<SeatPlanCreateInput>) => Promise<boolean>;
+  deleteSeatPlan: (eventPlanId: string, planId: string) => Promise<boolean>;
   fetchSeatPlanStats: (eventPlanId: string, planId: string) => Promise<void>;
   autoArrangeTables: (eventPlanId: string, planId: string) => Promise<void>;
 
   // Table actions
   addTable: (eventPlanId: string, planId: string, data: SeatTableCreateInput) => Promise<SeatTable | null>;
-  updateTable: (eventPlanId: string, planId: string, tableId: string, data: Partial<SeatTableCreateInput>) => Promise<void>;
-  deleteTable: (eventPlanId: string, planId: string, tableId: string) => Promise<void>;
-  updateTablePositions: (eventPlanId: string, planId: string, positions: { table_id: string; x: number; y: number; rotation?: number }[]) => Promise<void>;
+  updateTable: (eventPlanId: string, planId: string, tableId: string, data: Partial<SeatTableCreateInput>) => Promise<boolean>;
+  deleteTable: (eventPlanId: string, planId: string, tableId: string) => Promise<boolean>;
+  updateTablePositions: (eventPlanId: string, planId: string, positions: { table_id: string; x: number; y: number; rotation?: number }[]) => Promise<boolean>;
   updateTableSeatPosition: (eventPlanId: string, planId: string, tableId: string, seatNumber: number, x: number, y: number) => Promise<void>;
   resetTableSeatPositions: (eventPlanId: string, planId: string, tableId: string) => Promise<void>;
 
   // Assignment actions
   addAssignment: (eventPlanId: string, planId: string, data: SeatAssignmentCreateInput) => Promise<SeatAssignment | null>;
-  updateAssignment: (eventPlanId: string, planId: string, assignmentId: string, data: Partial<SeatAssignmentCreateInput>) => Promise<void>;
-  deleteAssignment: (eventPlanId: string, planId: string, assignmentId: string) => Promise<void>;
+  updateAssignment: (eventPlanId: string, planId: string, assignmentId: string, data: Partial<SeatAssignmentCreateInput>) => Promise<boolean>;
+  deleteAssignment: (eventPlanId: string, planId: string, assignmentId: string) => Promise<boolean>;
   checkInGuest: (eventPlanId: string, planId: string, assignmentId: string) => Promise<void>;
   undoCheckIn: (eventPlanId: string, planId: string, assignmentId: string) => Promise<void>;
 
@@ -217,7 +236,8 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         loading: false,
       });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch event plans', loading: false });
+      // the list would read "No event plans found"
+      set({ error: showFailure('Load event plans failed', err, 'Failed to fetch event plans'), loading: false });
     }
   },
 
@@ -236,7 +256,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       });
       return eventPlan;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch event plan', currentEventPlanLoading: false });
+      set({ error: showFailure('Load event plan failed', err, 'Failed to fetch event plan'), currentEventPlanLoading: false });
       return null;
     }
   },
@@ -249,7 +269,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ eventPlans: [eventPlan, ...eventPlans] });
       return eventPlan;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to create event plan' });
+      set({ error: getErrorMessage(err, 'Failed to create event plan') });
       throw err;
     }
   },
@@ -283,7 +303,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({
         eventPlans: eventPlans.map((ep) => (ep.record_id === id && originalEventPlan ? originalEventPlan : ep)),
         currentEventPlan: originalCurrentEventPlan,
-        error: err instanceof Error ? err.message : 'Failed to update event plan',
+        error: getErrorMessage(err, 'Failed to update event plan'),
       });
       throw err;
     }
@@ -310,7 +330,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({
         eventPlans: originalEventPlans,
         currentEventPlan: originalCurrentEventPlan,
-        error: err instanceof Error ? err.message : 'Failed to delete event plan',
+        error: getErrorMessage(err, 'Failed to delete event plan'),
       });
       throw err;
     }
@@ -323,7 +343,9 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const stats = await eventPlanningApi.getEventPlanStats();
       set({ stats, statsLoading: false });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch stats', statsLoading: false });
+      // quiet: the summary cards above the list (also refreshed after every save / delete); the
+      // list's own load reports its failure
+      set({ error: getErrorMessage(err, 'Failed to fetch stats'), statsLoading: false });
     }
   },
 
@@ -339,7 +361,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         canvasLoading: false,
       });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch graph data', canvasLoading: false });
+      set({ error: showFailure('Load canvas failed', err, 'Failed to fetch graph data'), canvasLoading: false });
     }
   },
 
@@ -350,7 +372,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ nodes: [...get().nodes, node] });
       return node;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add node' });
+      set({ error: showFailure('Add node failed', err, 'Failed to add node') });
       return null;
     }
   },
@@ -369,12 +391,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
     try {
       const node = await eventPlanningApi.updateNode(eventPlanId, nodeId, data);
       set({ nodes: get().nodes.map((n) => (n.record_id === nodeId ? node : n)) });
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         nodes: get().nodes.map((n) => (n.record_id === nodeId && originalNode ? originalNode : n)),
-        error: err instanceof Error ? err.message : 'Failed to update node. Changes reverted.',
+        error: showFailure('Update node failed', err, 'Failed to update node. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -399,16 +423,21 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteNode(eventPlanId, nodeId);
+      return true;
     } catch (err) {
       // Rollback on error
+      const error = showFailure('Delete node failed', err, 'Failed to delete node. Changes reverted.');
       if (originalNode) {
         set({
           nodes: [...get().nodes, originalNode],
           connections: [...get().connections, ...originalConnections],
           selectedNodeIds: originalSelectedNodeIds,
-          error: err instanceof Error ? err.message : 'Failed to delete node. Changes reverted.',
+          error,
         });
+      } else {
+        set({ error });
       }
+      return false;
     }
   },
 
@@ -417,7 +446,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const result = await eventPlanningApi.bulkAddNodes(eventPlanId, nodesToAdd);
       set({ nodes: [...get().nodes, ...result.nodes] });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add nodes' });
+      set({ error: getErrorMessage(err, 'Failed to add nodes') });
       throw err;
     }
   },
@@ -439,12 +468,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.batchUpdatePositions(eventPlanId, positions);
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         nodes: originalNodes,
-        error: err instanceof Error ? err.message : 'Failed to update node positions. Changes reverted.',
+        error: showFailure('Move nodes failed', err, 'Failed to update node positions. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -455,7 +486,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ connections: [...get().connections, connection] });
       return connection;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add connection' });
+      set({ error: showFailure('Add connection failed', err, 'Failed to add connection') });
       return null;
     }
   },
@@ -474,12 +505,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
     try {
       const connection = await eventPlanningApi.updateConnection(eventPlanId, connectionId, data);
       set({ connections: get().connections.map((c) => (c.record_id === connectionId ? connection : c)) });
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         connections: get().connections.map((c) => (c.record_id === connectionId && originalConnection ? originalConnection : c)),
-        error: err instanceof Error ? err.message : 'Failed to update connection. Changes reverted.',
+        error: showFailure('Update connection failed', err, 'Failed to update connection. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -498,15 +531,20 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteConnection(eventPlanId, connectionId);
+      return true;
     } catch (err) {
       // Rollback on error
+      const error = showFailure('Delete connection failed', err, 'Failed to delete connection. Changes reverted.');
       if (originalConnection) {
         set({
           connections: [...get().connections, originalConnection],
           selectedConnectionId: wasSelected ? connectionId : get().selectedConnectionId,
-          error: err instanceof Error ? err.message : 'Failed to delete connection. Changes reverted.',
+          error,
         });
+      } else {
+        set({ error });
       }
+      return false;
     }
   },
 
@@ -517,7 +555,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ drawings: [...get().drawings, drawing] });
       return drawing;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add drawing' });
+      set({ error: showFailure('Add drawing failed', err, 'Failed to add drawing') });
       return null;
     }
   },
@@ -533,14 +571,19 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteDrawing(eventPlanId, drawingId);
+      return true;
     } catch (err) {
       // Rollback on error
+      const error = showFailure('Delete drawing failed', err, 'Failed to delete drawing. Changes reverted.');
       if (originalDrawing) {
         set({
           drawings: [...get().drawings, originalDrawing],
-          error: err instanceof Error ? err.message : 'Failed to delete drawing. Changes reverted.',
+          error,
         });
+      } else {
+        set({ error });
       }
+      return false;
     }
   },
 
@@ -551,7 +594,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const data = await eventPlanningApi.getCalendarMonth(eventPlanId, year, month);
       set({ calendarMonthData: data, calendarLoading: false });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch calendar month', calendarLoading: false });
+      set({ error: showFailure('Load calendar failed', err, 'Failed to fetch calendar month'), calendarLoading: false });
     }
   },
 
@@ -561,7 +604,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const { events } = await eventPlanningApi.getCalendarEvents(eventPlanId, startDate, endDate);
       set({ calendarEvents: events, calendarLoading: false });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch calendar events', calendarLoading: false });
+      set({ error: showFailure('Load calendar failed', err, 'Failed to fetch calendar events'), calendarLoading: false });
     }
   },
 
@@ -595,7 +638,8 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const patterns = await eventPlanningApi.listRecurringPatterns(eventPlanId);
       set({ recurringPatterns: patterns, patternsLoading: false });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch recurring patterns', patternsLoading: false });
+      // the calendar cannot edit its events without them
+      set({ error: showFailure('Load recurring events failed', err, 'Failed to fetch recurring patterns'), patternsLoading: false });
     }
   },
 
@@ -605,7 +649,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ recurringPatterns: [...get().recurringPatterns, pattern] });
       return pattern;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to create recurring pattern' });
+      set({ error: showFailure('Create event failed', err, 'Failed to create recurring pattern') });
       return null;
     }
   },
@@ -624,12 +668,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
     try {
       const pattern = await eventPlanningApi.updateRecurringPattern(eventPlanId, patternId, data);
       set({ recurringPatterns: get().recurringPatterns.map((p) => (p.record_id === patternId ? pattern : p)) });
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         recurringPatterns: get().recurringPatterns.map((p) => (p.record_id === patternId && originalPattern ? originalPattern : p)),
-        error: err instanceof Error ? err.message : 'Failed to update recurring pattern. Changes reverted.',
+        error: showFailure('Update event failed', err, 'Failed to update recurring pattern. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -644,14 +690,19 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteRecurringPattern(eventPlanId, patternId);
+      return true;
     } catch (err) {
       // Rollback on error
+      const error = showFailure('Delete event failed', err, 'Failed to delete recurring pattern. Changes reverted.');
       if (originalPattern) {
         set({
           recurringPatterns: [...get().recurringPatterns, originalPattern],
-          error: err instanceof Error ? err.message : 'Failed to delete recurring pattern. Changes reverted.',
+          error,
         });
+      } else {
+        set({ error });
       }
+      return false;
     }
   },
 
@@ -662,7 +713,8 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const seatPlans = await eventPlanningApi.listSeatPlans(eventPlanId);
       set({ seatPlans, seatPlanLoading: false });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch seat plans', seatPlanLoading: false });
+      // the planner would read "No seat plans yet"
+      set({ error: showFailure('Load seat plans failed', err, 'Failed to fetch seat plans'), seatPlanLoading: false });
     }
   },
 
@@ -673,7 +725,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ currentSeatPlan: seatPlan, seatPlanLoading: false });
       return seatPlan;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch seat plan', seatPlanLoading: false });
+      set({ error: showFailure('Load seat plan failed', err, 'Failed to fetch seat plan'), seatPlanLoading: false });
       return null;
     }
   },
@@ -684,7 +736,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       set({ seatPlans: [...get().seatPlans, seatPlan] });
       return seatPlan;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to create seat plan' });
+      set({ error: showFailure('Create seat plan failed', err, 'Failed to create seat plan') });
       return null;
     }
   },
@@ -711,13 +763,15 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         seatPlans: get().seatPlans.map((sp) => (sp.record_id === planId ? seatPlan : sp)),
         currentSeatPlan: get().currentSeatPlan?.record_id === planId ? seatPlan : get().currentSeatPlan,
       });
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         seatPlans: seatPlans.map((sp) => (sp.record_id === planId && originalSeatPlan ? originalSeatPlan : sp)),
         currentSeatPlan: originalCurrentSeatPlan,
-        error: err instanceof Error ? err.message : 'Failed to update seat plan. Changes reverted.',
+        error: showFailure('Update seat plan failed', err, 'Failed to update seat plan. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -736,13 +790,15 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteSeatPlan(eventPlanId, planId);
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         seatPlans: originalSeatPlans,
         currentSeatPlan: originalCurrentSeatPlan,
-        error: err instanceof Error ? err.message : 'Failed to delete seat plan. Changes reverted.',
+        error: showFailure('Delete seat plan failed', err, 'Failed to delete seat plan. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -751,7 +807,8 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const stats = await eventPlanningApi.getSeatPlanStats(eventPlanId, planId);
       set({ seatPlanStats: stats });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to fetch seat plan stats' });
+      // quiet: the header's counts, fetched beside the plan itself (fetchSeatPlan reports that)
+      set({ error: getErrorMessage(err, 'Failed to fetch seat plan stats') });
     }
   },
 
@@ -760,7 +817,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       const seatPlan = await eventPlanningApi.autoArrangeTables(eventPlanId, planId);
       set({ currentSeatPlan: seatPlan });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to auto-arrange tables' });
+      set({ error: getErrorMessage(err, 'Failed to auto-arrange tables') });
       throw err;
     }
   },
@@ -780,7 +837,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       }
       return table;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add table' });
+      set({ error: showFailure('Add table failed', err, 'Failed to add table') });
       return null;
     }
   },
@@ -812,9 +869,10 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
           },
         });
       }
+      return true;
     } catch (err) {
       // Rollback on error
-      const errorMsg = err instanceof Error ? err.message : 'Failed to update table. Changes reverted.';
+      const errorMsg = showFailure('Update table failed', err, 'Failed to update table. Changes reverted.');
       const latestSeatPlan = get().currentSeatPlan;
       if (latestSeatPlan && latestSeatPlan.tables && originalTable) {
         set({
@@ -827,6 +885,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       } else {
         set({ error: errorMsg });
       }
+      return false;
     }
   },
 
@@ -850,9 +909,10 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteTable(eventPlanId, planId, tableId);
+      return true;
     } catch (err) {
       // Rollback on error
-      const errorMsg = err instanceof Error ? err.message : 'Failed to delete table. Changes reverted.';
+      const errorMsg = showFailure('Delete table failed', err, 'Failed to delete table. Changes reverted.');
       if (originalTable) {
         const latestSeatPlan = get().currentSeatPlan;
         if (latestSeatPlan) {
@@ -870,6 +930,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       } else {
         set({ error: errorMsg });
       }
+      return false;
     }
   },
 
@@ -895,12 +956,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.batchUpdateTablePositions(eventPlanId, planId, positions);
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         currentSeatPlan: originalSeatPlan,
-        error: err instanceof Error ? err.message : 'Failed to update table positions. Changes reverted.',
+        error: showFailure('Move table failed', err, 'Failed to update table positions. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -917,7 +980,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to update seat position' });
+      set({ error: getErrorMessage(err, 'Failed to update seat position') });
       throw err;
     }
   },
@@ -935,7 +998,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to reset seat positions' });
+      set({ error: getErrorMessage(err, 'Failed to reset seat positions') });
       throw err;
     }
   },
@@ -959,7 +1022,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
       }
       return assignment;
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to add assignment' });
+      set({ error: showFailure('Assign guest failed', err, 'Failed to add assignment') });
       return null;
     }
   },
@@ -1001,12 +1064,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
           },
         });
       }
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         currentSeatPlan: originalSeatPlan,
-        error: err instanceof Error ? err.message : 'Failed to update assignment. Changes reverted.',
+        error: showFailure('Update assignment failed', err, 'Failed to update assignment. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -1031,12 +1096,14 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
 
     try {
       await eventPlanningApi.deleteAssignment(eventPlanId, planId, assignmentId);
+      return true;
     } catch (err) {
       // Rollback on error
       set({
         currentSeatPlan: originalSeatPlan,
-        error: err instanceof Error ? err.message : 'Failed to delete assignment. Changes reverted.',
+        error: showFailure('Remove guest failed', err, 'Failed to delete assignment. Changes reverted.'),
       });
+      return false;
     }
   },
 
@@ -1058,7 +1125,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to check in guest' });
+      set({ error: getErrorMessage(err, 'Failed to check in guest') });
       throw err;
     }
   },
@@ -1081,7 +1148,7 @@ export const useEventPlanningStore = create<EventPlanningState>((set, get) => ({
         });
       }
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : 'Failed to undo check-in' });
+      set({ error: getErrorMessage(err, 'Failed to undo check-in') });
       throw err;
     }
   },

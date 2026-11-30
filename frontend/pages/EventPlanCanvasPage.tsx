@@ -3,6 +3,8 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { LoadingRocket } from '@/components/common/LoadingRocket';
 import { useEventPlanningStore } from '@/modules/event-planning/store';
 import { confirmAction } from '@/store/uiStore';
+import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/utils/errorUtils';
 import { EventPlanFormModal } from './components/EventPlanFormModal';
 import { CalendarView } from './components/CalendarView';
 import { SeatPlannerView } from './components/SeatPlannerView';
@@ -67,6 +69,9 @@ export function EventPlanCanvasPage() {
     try {
       await deleteEventPlan(currentEventPlan.record_id);
       navigate('/apps/event-planning');
+    } catch (err) {
+      // the store has already rolled the plan back
+      toast.error('Delete failed', getErrorMessage(err, 'Failed to delete event plan'));
     } finally {
       setIsDeleting(false);
     }
@@ -75,7 +80,7 @@ export function EventPlanCanvasPage() {
   // Load event plan on mount
   useEffect(() => {
     if (id) {
-      fetchEventPlan(id);
+      void fetchEventPlan(id); // catches its own errors
     }
 
     return () => {
@@ -200,7 +205,7 @@ export function EventPlanCanvasPage() {
             <Settings size={18} className="md:w-5 md:h-5" />
           </button>
           <button
-            onClick={handleDeleteEventPlan}
+            onClick={() => void handleDeleteEventPlan()}
             disabled={isDeleting}
             className="p-1.5 md:p-2 hover:bg-red-500/20 rounded-lg transition-colors disabled:opacity-50"
             title="Delete Event Plan"
@@ -328,7 +333,7 @@ export function EventPlanCanvasPage() {
             setShowSettingsModal(false);
             // Reload to get updated data
             if (id) {
-              fetchEventPlan(id);
+              await fetchEventPlan(id); // catches its own errors
             }
           }}
         />

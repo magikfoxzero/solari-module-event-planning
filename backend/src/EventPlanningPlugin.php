@@ -93,6 +93,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get container data validation rules.
+     *
+     * @return array<string, string>
      */
     public function getValidationRules(): array
     {
@@ -105,12 +107,13 @@ class EventPlanningPlugin extends MetaAppBase
             'end_date' => 'nullable|date|after_or_equal:start_date',
             'start_time' => 'nullable|date_format:H:i',
             'end_time' => 'nullable|date_format:H:i',
-            'timezone' => 'nullable|string|max:50',
+            'timezone' => 'nullable|string|'.\NewSolari\Core\Support\WallClock::ZONE_RULE, // a zone name PHP knows
             'venue_place_id' => 'nullable|string|max:36',
+            'venue' => 'nullable|string|max:255',
             'organizer_entity_id' => 'nullable|string|max:36',
             'expected_guests' => 'nullable|integer|min:0',
             'budget_id' => 'nullable|string|exists:budgets,record_id',
-            'default_view' => 'sometimes|in:calendar,seats,canvas',
+            'default_view' => 'sometimes|in:'.implode(',', \NewSolari\EventPlanning\Models\EventPlan::DEFAULT_VIEWS),
             'is_public' => 'sometimes|boolean',
             'notes' => 'nullable|string',
         ];
@@ -118,6 +121,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get linkable entity types for canvas.
+     *
+     * @return list<string>
      */
     public function getLinkableEntityTypes(): array
     {
@@ -140,6 +145,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get timeline date fields for entities.
+     *
+     * @return array<string, list<string>> entity type => its date fields
      */
     public function getTimelineDateFields(): array
     {
@@ -152,6 +159,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get visual configuration for entity types.
+     *
+     * @return array<string, array{icon: string, color: string}>
      */
     public function getEntityVisualConfig(): array
     {
@@ -174,6 +183,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get integration routes for this meta-app.
+     *
+     * @return list<string>
      */
     public function getIntegrationRoutes(): array
     {
@@ -191,6 +202,8 @@ class EventPlanningPlugin extends MetaAppBase
 
     /**
      * Get plugin info.
+     *
+     * @return array<string, mixed>
      */
     public function getPluginInfo(): array
     {

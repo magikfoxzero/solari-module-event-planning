@@ -4,8 +4,10 @@ namespace NewSolari\EventPlanning\Models;
 
 use NewSolari\Core\Entity\BaseEntity;
 use NewSolari\Core\Entity\Models\EntityTypeRegistry;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\Relation;
 
 class EventPlanNode extends BaseEntity
 {
@@ -92,6 +94,8 @@ class EventPlanNode extends BaseEntity
 
     /**
      * Get the parent event plan
+     *
+     * @return BelongsTo<EventPlan, $this>
      */
     public function eventPlan(): BelongsTo
     {
@@ -100,6 +104,8 @@ class EventPlanNode extends BaseEntity
 
     /**
      * Get outgoing connections
+     *
+     * @return HasMany<EventPlanConnection, $this>
      */
     public function fromConnections(): HasMany
     {
@@ -108,6 +114,8 @@ class EventPlanNode extends BaseEntity
 
     /**
      * Get incoming connections
+     *
+     * @return HasMany<EventPlanConnection, $this>
      */
     public function toConnections(): HasMany
     {
@@ -115,13 +123,41 @@ class EventPlanNode extends BaseEntity
     }
 
     /**
+     * Set by hideLinkedEntity(): the viewer may not read the linked record, so the node resolves
+     * nothing (resolved_entity null, display_label only its own label_override or the type).
+     */
+    protected bool $linkedEntityHidden = false;
+
+    /**
+     * Leave the linked record out of this node's serialisation, for a viewer who may not read it
+     * (EventPlanningController::hideUnreadableLinks). The node itself and its entity_id stay.
+     */
+    public function hideLinkedEntity(): void
+    {
+        $this->linkedEntityHidden = true;
+    }
+
+    /**
      * Resolve the linked entity
      */
-    public function resolveEntity(): ?object
+    public function resolveEntity(): ?Model
     {
+        if ($this->linkedEntityHidden) {
+            return null;
+        }
+
         try {
-            $registry = app(EntityTypeRegistry::class);
-            return $registry->resolveEntity($this->entity_type, $this->entity_id);
+            // EntityTypeRegistry has no resolveEntity() (that call always threw -> null). The registry's
+            // class if it exists here, else the morph map (registry empty or stale; see resolveModelClass).
+            $modelClass = EntityTypeRegistry::resolveModelClass($this->entity_type);
+            if (! $modelClass) {
+                return null;
+            }
+
+            // resolveModelClass() is a plain ?string: find() on it is untyped
+            $entity = $modelClass::find($this->entity_id);
+
+            return $entity instanceof Model ? $entity : null;
         } catch (\Exception $e) {
             return null;
         }
@@ -129,6 +165,8 @@ class EventPlanNode extends BaseEntity
 
     /**
      * Get resolved entity attribute
+     *
+     * @return array{record_id: mixed, name: string, type: string}|null
      */
     public function getResolvedEntityAttribute(): ?array
     {
@@ -165,14 +203,21 @@ class EventPlanNode extends BaseEntity
     /**
      * Get entity display name
      */
-    protected function getEntityDisplayName(object $entity): string
+    protected function getEntityDisplayName(Model $entity): string
     {
-        // Try common name fields
+        // Try common name fields: the first that holds text or a number
         $nameFields = ['name', 'title', 'display_name', 'full_name', 'first_name', 'invoice_number'];
 
         foreach ($nameFields as $field) {
-            if (isset($entity->$field) && $entity->$field) {
-                return (string) $entity->$field;
+            $value = isset($entity->$field) ? $entity->getAttribute($field) : null;
+            if (! $value) {
+                continue;
+            }
+            if (is_string($value)) {
+                return $value;
+            }
+            if (is_int($value) || is_float($value) || $value instanceof \Stringable) {
+                return (string) $value;
             }
         }
 

@@ -130,11 +130,17 @@ export interface EventPlan {
   description: string | null;
   event_type: EventType;
   status: EventPlanStatus;
-  event_date: string | null;
-  event_end_date: string | null;
+  // Wall-clock date + time in the plan's own timezone, as the API stores them (there is no
+  // event_date: the form used to send and read one, and the API dropped it). start_date /
+  // end_date come back as 'YYYY-MM-DD' (calendar dates); start_time / end_time as 'HH:mm:ss'.
+  start_date: string | null;
+  start_time: string | null;
+  end_date: string | null;
+  end_time: string | null;
+  timezone: string | null;
   venue: string | null;
   venue_place_id: string | null;
-  expected_attendees: number | null;
+  expected_guests: number | null; // (the API has never had expected_attendees)
   budget_id: string | null;
   canvas_state: Record<string, unknown> | null;
   default_view: ViewType;
@@ -163,18 +169,21 @@ export interface GraphData {
   canvas_state: Record<string, unknown> | null;
 }
 
-// Input types for creating/updating
+// Input types for creating/updating (null clears a field on update: the API keeps a missing one)
 export interface EventPlanCreateInput {
   title: string;
-  description?: string;
+  description?: string | null;
   event_type?: EventType;
   status?: EventPlanStatus;
-  event_date?: string;
-  event_end_date?: string;
-  venue?: string;
+  start_date?: string | null; // 'YYYY-MM-DD'
+  start_time?: string | null; // 'HH:mm'
+  end_date?: string | null;
+  end_time?: string | null;
+  timezone?: string; // IANA zone the times are in
+  venue?: string | null;
   venue_place_id?: string;
-  expected_attendees?: number;
-  budget_id?: string;
+  expected_guests?: number | null;
+  budget_id?: string | null;
   default_view?: ViewType;
   is_recurring?: boolean;
   notes?: string;
@@ -334,7 +343,7 @@ export interface RecurringPatternCreateInput {
   week_of_month?: number;
   month_of_year?: number;
   start_date: string;
-  end_date?: string;
+  end_date?: string | null; // null on update: no end (the API keeps a missing one)
   max_occurrences?: number;
   event_template?: {
     title?: string;

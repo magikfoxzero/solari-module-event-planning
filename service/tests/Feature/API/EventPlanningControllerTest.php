@@ -24,6 +24,7 @@ class EventPlanningControllerTest extends TestCase
 
     protected $systemUser;
     protected $regularUser;
+    protected $readOnlyUser;
     protected $partition;
     protected $otherPartition;
     protected $eventPlan;
@@ -85,12 +86,15 @@ class EventPlanningControllerTest extends TestCase
 
         $this->regularUser->partitions()->attach($this->partition->record_id);
 
-        // Create permissions for event planning
+        // Permissions for event planning, named as the routes check them (permission:event-planning.*).
+        // They were created as event_planning.*, which no route checks: the regular user had no
+        // permission at all, so the authorization tests got their 403 from the permission
+        // middleware, never from the partition / ownership checks they claim to test.
         $permissions = [];
         foreach (['read', 'create', 'update', 'delete'] as $action) {
             $permissions[$action] = Permission::create([
                 'record_id' => "perm-ep-{$action}",
-                'name' => "event_planning.{$action}",
+                'name' => "event-planning.{$action}",
                 'permission_type' => ucfirst($action),
                 'entity_type' => 'EventPlan',
                 'partition_id' => $this->partition->record_id,
@@ -110,6 +114,25 @@ class EventPlanningControllerTest extends TestCase
             $regularUserGroup->assignPermission($permission->record_id);
         }
         $regularUserGroup->addUser($this->regularUser->record_id);
+
+        // A member with event-planning.read only
+        $this->readOnlyUser = IdentityUser::create([
+            'record_id' => 'user-ep-readonly-01',
+            'partition_id' => $this->partition->record_id,
+            'username' => 'readonlyuser',
+            'email' => 'readonly@example.com',
+            'password_hash' => 'password',
+            'is_active' => true,
+        ]);
+        $this->readOnlyUser->partitions()->attach($this->partition->record_id);
+        $readersGroup = Group::create([
+            'record_id' => 'group-ep-readers',
+            'name' => 'Readers',
+            'partition_id' => $this->partition->record_id,
+            'is_active' => true,
+        ]);
+        $readersGroup->assignPermission($permissions['read']->record_id);
+        $readersGroup->addUser($this->readOnlyUser->record_id);
 
         // Create test event plan
         $this->eventPlan = EventPlan::create([
@@ -232,12 +255,35 @@ class EventPlanningControllerTest extends TestCase
             'created_by' => $this->regularUser->record_id,
         ]);
 
-        // Use regularUser (not systemUser) - system users can access all partitions
-        // Regular users trying to access other partition get 403 (more secure than 404)
+        // regularUser (system users reach every partition). The same request for a plan of their
+        // own partition succeeds, so the refusal below is the partition check, not a missing
+        // permission (with the old permission names every request here was a 403).
+        $own = $this->memberPlan('event-plan-own-01');
+        $this->authenticateAs($this->regularUser, $this->partition->record_id)
+            ->getJson("/api/event-plans/{$own->record_id}")
+            ->assertStatus(200);
+
+        // Another partition's plan, even one they created there, is "not found" (404), like any
+        // plan the caller cannot read: its existence is not revealed.
         $response = $this->authenticateAs($this->regularUser, $this->partition->record_id)
             ->getJson("/api/event-plans/{$otherEventPlan->record_id}");
 
-        $response->assertStatus(403);
+        $response->assertStatus(404);
+        $this->assertStringNotContainsString('Other Partition Event', $response->getContent());
+    }
+
+    /** A plan in the test partition owned by the regular member. */
+    protected function memberPlan(string $id, bool $public = false, ?IdentityUser $owner = null): EventPlan
+    {
+        return EventPlan::create([
+            'record_id' => $id,
+            'partition_id' => $this->partition->record_id,
+            'title' => "Member plan {$id}",
+            'status' => 'planning',
+            'start_date' => now()->addDays(10),
+            'is_public' => $public,
+            'created_by' => ($owner ?? $this->regularUser)->record_id,
+        ]);
     }
 
     /**
@@ -256,14 +302,20 @@ class EventPlanningControllerTest extends TestCase
             'created_by' => $this->regularUser->record_id,
         ]);
 
-        // Use regularUser (not systemUser) - system users can access all partitions
-        // Regular users trying to access other partition get 403 (more secure than 404)
+        // regularUser can update their own plan in this partition ...
+        $own = $this->memberPlan('event-plan-own-02');
+        $this->authenticateAs($this->regularUser, $this->partition->record_id)
+            ->putJson("/api/event-plans/{$own->record_id}", ['title' => 'Renamed'])
+            ->assertStatus(200);
+        $this->assertDatabaseHas('event_plans', ['record_id' => $own->record_id, 'title' => 'Renamed']);
+
+        // ... not another partition's (404: not found from this partition)
         $response = $this->authenticateAs($this->regularUser, $this->partition->record_id)
             ->putJson("/api/event-plans/{$otherEventPlan->record_id}", [
                 'title' => 'Hacked Title',
             ]);
 
-        $response->assertStatus(403);
+        $response->assertStatus(404);
         $this->assertDatabaseHas('event_plans', [
             'record_id' => $otherEventPlan->record_id,
             'title' => 'Other Partition Event',
@@ -286,27 +338,151 @@ class EventPlanningControllerTest extends TestCase
             'created_by' => $this->regularUser->record_id,
         ]);
 
-        // Use regularUser (not systemUser) - system users can access all partitions
-        // Regular users trying to access other partition get 403 (more secure than 404)
+        // regularUser can delete their own plan in this partition ...
+        $own = $this->memberPlan('event-plan-own-03');
+        $this->authenticateAs($this->regularUser, $this->partition->record_id)
+            ->deleteJson("/api/event-plans/{$own->record_id}")
+            ->assertStatus(200);
+
+        // ... not another partition's (404)
         $response = $this->authenticateAs($this->regularUser, $this->partition->record_id)
             ->deleteJson("/api/event-plans/{$otherEventPlan->record_id}");
 
-        $response->assertStatus(403);
-        $this->assertDatabaseHas('event_plans', ['record_id' => $otherEventPlan->record_id]);
+        $response->assertStatus(404);
+        $this->assertDatabaseHas('event_plans', ['record_id' => $otherEventPlan->record_id, 'deleted' => false]);
+    }
+
+    /**
+     * Without a partition header a regular user works in their home partition
+     * (AuthenticationMiddleware falls back to it; only system users may go without one). This
+     * asserted a 403 that came from the missing permission, not from anything partition-related.
+     *
+     * @test
+     * @group authorization
+     */
+    public function test_request_without_partition_id_works_in_the_regular_users_home_partition()
+    {
+        $own = $this->memberPlan('event-plan-own-04');
+        EventPlan::create([
+            'record_id' => 'event-plan-other-nohdr',
+            'partition_id' => $this->otherPartition->record_id,
+            'title' => 'Other Partition Event',
+            'status' => 'planning',
+            'created_by' => $this->regularUser->record_id,
+        ]);
+
+        $response = $this->authenticateAs($this->regularUser)
+            ->getJson('/api/event-plans');
+
+        $response->assertStatus(200);
+        $ids = collect($response->json('result.event_plans'))->pluck('record_id')->all();
+        $this->assertContains($own->record_id, $ids);
+        $this->assertNotContains('event-plan-other-nohdr', $ids, 'never another partition');
+        $this->assertNotContains($this->eventPlan->record_id, $ids, "not a colleague's private plan either");
+    }
+
+    // ============================================
+    // REGULAR MEMBER (permission-sensitive): these run as a member with the real permissions,
+    // not as a system user, who bypasses every check
+    // ============================================
+
+    /**
+     * @test
+     * @group authorization
+     */
+    public function test_member_can_create_list_show_and_search_their_own_plan()
+    {
+        $as = fn () => $this->authenticateAs($this->regularUser, $this->partition->record_id);
+
+        $create = $as()->postJson('/api/event-plans', ['title' => 'Member Gala', 'start_date' => now()->addDays(5)->format('Y-m-d')]);
+        $create->assertStatus(201);
+        $id = $create->json('result.event_plan.record_id');
+        $this->assertDatabaseHas('event_plans', ['record_id' => $id, 'created_by' => $this->regularUser->record_id]);
+
+        $this->assertContains($id, collect($as()->getJson('/api/event-plans')->assertStatus(200)->json('result.event_plans'))->pluck('record_id')->all());
+        $as()->getJson("/api/event-plans/{$id}")->assertStatus(200)->assertJsonPath('result.event_plan.title', 'Member Gala');
+        $this->assertContains($id, collect($as()->getJson('/api/event-plans/search?q=Gala')->assertStatus(200)->json('result.event_plans'))->pluck('record_id')->all());
+        $as()->getJson('/api/event-plans/stats')->assertStatus(200)->assertJsonPath('result.total', 1);
     }
 
     /**
      * @test
      * @group authorization
      */
-    public function test_request_without_partition_id_returns_error_for_regular_user()
+    public function test_member_cannot_read_or_change_a_colleagues_private_plan()
     {
-        // System users can access without partition_id, but regular users get forbidden
-        $response = $this->authenticateAs($this->regularUser)
-            ->getJson('/api/event-plans');
+        // $this->eventPlan: private, created by another user (the system user)
+        $as = fn () => $this->authenticateAs($this->regularUser, $this->partition->record_id);
+        $id = $this->eventPlan->record_id;
 
-        // Regular users without partition context are rejected at authorization layer
-        $response->assertStatus(403);
+        $this->assertNotContains($id, collect($as()->getJson('/api/event-plans')->json('result.event_plans'))->pluck('record_id')->all());
+        $as()->getJson("/api/event-plans/{$id}")->assertStatus(404);
+        $as()->getJson("/api/event-plans/{$id}/graph")->assertStatus(404);
+        $as()->putJson("/api/event-plans/{$id}", ['title' => 'Hijacked'])->assertStatus(404);
+        $as()->deleteJson("/api/event-plans/{$id}")->assertStatus(404);
+        $as()->postJson("/api/event-plans/{$id}/seat-plans", ['name' => 'Sneaky'])->assertStatus(404);
+        $this->assertDatabaseHas('event_plans', ['record_id' => $id, 'title' => 'Test Event', 'deleted' => false]);
+        $this->assertSame(0, SeatPlan::where('event_plan_id', $id)->count());
+    }
+
+    /**
+     * @test
+     * @group authorization
+     */
+    public function test_member_can_read_but_not_change_a_colleagues_public_plan()
+    {
+        $this->eventPlan->update(['is_public' => true]);
+        $as = fn () => $this->authenticateAs($this->regularUser, $this->partition->record_id);
+        $id = $this->eventPlan->record_id;
+
+        $as()->getJson("/api/event-plans/{$id}")->assertStatus(200);
+        $as()->getJson("/api/event-plans/{$id}/seat-plans")->assertStatus(200);
+        // the plan itself: owner or admin only (canWriteEventPlan answers 404)
+        $as()->putJson("/api/event-plans/{$id}", ['title' => 'Hijacked'])->assertStatus(404);
+        $as()->deleteJson("/api/event-plans/{$id}")->assertStatus(404);
+        // its contents: a reader is refused with 403 (RequireEventPlanWriteAccess)
+        $as()->postJson("/api/event-plans/{$id}/seat-plans", ['name' => 'Sneaky'])->assertStatus(403);
+        $this->assertDatabaseHas('event_plans', ['record_id' => $id, 'title' => 'Test Event', 'deleted' => false]);
+    }
+
+    /**
+     * @test
+     * @group authorization
+     */
+    public function test_read_only_member_can_read_but_not_create_update_or_delete()
+    {
+        $this->eventPlan->update(['is_public' => true]);
+        $as = fn () => $this->authenticateAs($this->readOnlyUser, $this->partition->record_id);
+        $id = $this->eventPlan->record_id;
+
+        $as()->getJson('/api/event-plans')->assertStatus(200);
+        $as()->getJson("/api/event-plans/{$id}")->assertStatus(200);
+        // the permission middleware: event-planning.create / .update / .delete are missing
+        $as()->postJson('/api/event-plans', ['title' => 'Nope'])->assertStatus(403);
+        $as()->putJson("/api/event-plans/{$id}", ['title' => 'Nope'])->assertStatus(403);
+        $as()->deleteJson("/api/event-plans/{$id}")->assertStatus(403);
+        $this->assertDatabaseMissing('event_plans', ['title' => 'Nope']);
+    }
+
+    /**
+     * @test
+     * @group authorization
+     */
+    public function test_partition_member_without_event_planning_permissions_is_refused()
+    {
+        $outsider = IdentityUser::create([
+            'record_id' => 'user-ep-noperm-01',
+            'partition_id' => $this->partition->record_id,
+            'username' => 'nopermuser',
+            'email' => 'noperm@example.com',
+            'password_hash' => 'password',
+            'is_active' => true,
+        ]);
+        $outsider->partitions()->attach($this->partition->record_id);
+        $this->eventPlan->update(['is_public' => true]);
+
+        $this->authenticateAs($outsider, $this->partition->record_id)->getJson('/api/event-plans')->assertStatus(403);
+        $this->authenticateAs($outsider, $this->partition->record_id)->getJson("/api/event-plans/{$this->eventPlan->record_id}")->assertStatus(403);
     }
 
     // ============================================
@@ -441,7 +617,7 @@ class EventPlanningControllerTest extends TestCase
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
             ->putJson("/api/event-plans/{$this->eventPlan->record_id}", [
                 'title' => 'Updated Event Title',
-                'status' => 'confirmed',
+                'status' => 'active', // 'confirmed' was update's old list, retired 2026-11-29 (see EventPlanFieldValuesTest)
                 'expected_guests' => 150,
             ]);
 
@@ -449,7 +625,7 @@ class EventPlanningControllerTest extends TestCase
         $this->assertDatabaseHas('event_plans', [
             'record_id' => $this->eventPlan->record_id,
             'title' => 'Updated Event Title',
-            'status' => 'confirmed',
+            'status' => 'active',
             'expected_guests' => 150,
         ]);
     }
@@ -473,7 +649,9 @@ class EventPlanningControllerTest extends TestCase
             ->deleteJson("/api/event-plans/{$eventPlan->record_id}");
 
         $response->assertStatus(200);
-        $this->assertSoftDeleted('event_plans', ['record_id' => $eventPlan->record_id]);
+        // soft deletes set the boolean `deleted`: assertSoftDeleted() checks a deleted_at column
+        // this table does not have (SQLite read "deleted_at" as a string and passed, MySQL: 1054)
+        $this->assertDatabaseHas('event_plans', ['record_id' => $eventPlan->record_id, 'deleted' => true]);
     }
 
     /**
@@ -584,12 +762,27 @@ class EventPlanningControllerTest extends TestCase
     // NODE TESTS
     // ============================================
 
+    /** A node must name a record that exists in the plan's partition (storeNode checks it). */
+    protected function createPerson(string $id = 'person-test-01', ?string $partitionId = null): void
+    {
+        DB::table('people')->insert([
+            'record_id' => $id,
+            'first_name' => 'Node',
+            'last_name' => 'Target',
+            'partition_id' => $partitionId ?? $this->partition->record_id,
+            'created_by' => $this->systemUser->record_id,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
     /**
      * @test
      * @group functional
      */
     public function test_can_add_node_to_event_plan()
     {
+        $this->createPerson();
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
             ->postJson("/api/event-plans/{$this->eventPlan->record_id}/nodes", [
                 'entity_type' => 'person',
@@ -625,6 +818,7 @@ class EventPlanningControllerTest extends TestCase
      */
     public function test_cannot_add_duplicate_node()
     {
+        $this->createPerson();
         EventPlanNode::create([
             'record_id' => 'node-test-01',
             'partition_id' => $this->partition->record_id,
@@ -730,15 +924,23 @@ class EventPlanningControllerTest extends TestCase
             'created_by' => $this->regularUser->record_id,
         ]);
 
-        // Use regularUser (not systemUser) - system users can access all partitions
-        // Regular users trying to access other partition get 403 (more secure than 404)
+        // regularUser can add their own person to their own plan ...
+        $this->createPerson();
+        DB::table('people')->where('record_id', 'person-test-01')->update(['created_by' => $this->regularUser->record_id]);
+        $own = $this->memberPlan('event-plan-own-node');
+        $this->authenticateAs($this->regularUser, $this->partition->record_id)
+            ->postJson("/api/event-plans/{$own->record_id}/nodes", ['entity_type' => 'person', 'entity_id' => 'person-test-01'])
+            ->assertStatus(201);
+
+        // ... not to another partition's plan (404 from RequireEventPlanWriteAccess)
         $response = $this->authenticateAs($this->regularUser, $this->partition->record_id)
             ->postJson("/api/event-plans/{$otherEventPlan->record_id}/nodes", [
                 'entity_type' => 'person',
                 'entity_id' => 'person-test-01',
             ]);
 
-        $response->assertStatus(403);
+        $response->assertStatus(404);
+        $this->assertSame(0, EventPlanNode::where('event_plan_id', $otherEventPlan->record_id)->count());
     }
 
     // ============================================
@@ -1084,18 +1286,75 @@ class EventPlanningControllerTest extends TestCase
      */
     public function test_can_bulk_add_nodes()
     {
+        // (places is not installed in this test app, so all three are people)
+        foreach (['person-bulk-01', 'person-bulk-02', 'person-bulk-03'] as $id) {
+            $this->createPerson($id);
+        }
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
             ->postJson("/api/event-plans/{$this->eventPlan->record_id}/nodes/bulk", [
                 'nodes' => [
                     ['entity_type' => 'person', 'entity_id' => 'person-bulk-01'],
                     ['entity_type' => 'person', 'entity_id' => 'person-bulk-02'],
-                    ['entity_type' => 'place', 'entity_id' => 'place-bulk-01'],
+                    ['entity_type' => 'person', 'entity_id' => 'person-bulk-03'],
                 ],
             ]);
 
         $response->assertStatus(201);
         $data = $response->json();
         $this->assertEquals(3, $data['result']['created']);
+    }
+
+    /**
+     * A regular user may link their own, public or shared records, not a colleague's private
+     * one (canLinkEntity is private; called directly so the rule itself is pinned).
+     *
+     * @test
+     */
+    public function test_link_rule_for_a_regular_user_owner_public_shared_private()
+    {
+        $check = new \ReflectionMethod(\NewSolari\EventPlanning\Controllers\EventPlanningController::class, 'canLinkEntity');
+        $controller = app(\NewSolari\EventPlanning\Controllers\EventPlanningController::class);
+        $user = $this->regularUser->fresh();
+        $p = $this->partition->record_id;
+
+        $this->createPerson('person-private-other');                  // created by the system user
+        DB::table('people')->where('record_id', 'person-private-other')->update(['is_public' => false]);
+        $this->createPerson('person-own');
+        DB::table('people')->where('record_id', 'person-own')->update(['created_by' => $user->record_id]);
+        $this->createPerson('person-shared');
+        DB::table('record_shares')->insert([
+            'record_id' => 'share-01', 'shareable_type' => 'person', 'shareable_id' => 'person-shared',
+            'shared_with_user_id' => $user->record_id, 'permission' => 'read', 'shared_by' => $this->systemUser->record_id,
+            'partition_id' => $p, 'created_by' => $this->systemUser->record_id, 'deleted' => 0,
+        ]);
+
+        $this->assertTrue($check->invoke($controller, 'person', 'person-own', $p, $user), 'own');
+        $this->assertTrue($check->invoke($controller, 'person', 'person-shared', $p, $user), 'shared');
+        $this->assertFalse($check->invoke($controller, 'person', 'person-private-other', $p, $user), 'private, not shared');
+    }
+
+    /**
+     * Bulk add went around storeNode's check: any id was accepted, and nodes resolve and
+     * display the record, so another partition's (or a missing) record must be refused here too.
+     *
+     * @test
+     */
+    public function test_bulk_add_refuses_records_outside_the_plan_partition()
+    {
+        $this->createPerson('person-bulk-ok');
+        $this->createPerson('person-bulk-foreign', 'partition-not-this-one');
+
+        foreach (['other partition' => 'person-bulk-foreign', 'missing' => 'person-bulk-nope'] as $case => $bad) {
+            $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
+                ->postJson("/api/event-plans/{$this->eventPlan->record_id}/nodes/bulk", [
+                    'nodes' => [
+                        ['entity_type' => 'person', 'entity_id' => 'person-bulk-ok'],
+                        ['entity_type' => 'person', 'entity_id' => $bad],
+                    ],
+                ]);
+            $this->assertSame(404, $response->status(), $case);
+        }
+        $this->assertSame(0, EventPlanNode::where('event_plan_id', $this->eventPlan->record_id)->count(), 'all or nothing');
     }
 
     /**
@@ -1702,15 +1961,36 @@ class EventPlanningControllerTest extends TestCase
             'rsvp_status' => 'confirmed',
         ]);
 
-        // Use regularUser (not systemUser) - system users can access all partitions
-        // Regular users trying to access other partition get 403 (more secure than 404)
+        // regularUser can move a seat on their own plan ...
+        $own = $this->memberPlan('event-plan-own-pos');
+        $ownSeatPlan = SeatPlan::create([
+            'partition_id' => $this->partition->record_id, 'event_plan_id' => $own->record_id,
+            'name' => 'Own Seating', 'layout_type' => 'banquet',
+        ]);
+        $ownTable = SeatTable::create([
+            'partition_id' => $this->partition->record_id, 'seat_plan_id' => $ownSeatPlan->record_id, 'name' => 'Own Table',
+            'table_type' => 'round', 'capacity' => 10, 'width' => 100, 'height' => 100, 'x' => 100, 'y' => 100,
+        ]);
+        $ownAssignment = SeatAssignment::create([
+            'partition_id' => $this->partition->record_id, 'seat_table_id' => $ownTable->record_id,
+            'guest_name' => 'Own Guest', 'seat_number' => 1, 'rsvp_status' => 'confirmed',
+        ]);
+        $this->authenticateAs($this->regularUser, $this->partition->record_id)
+            ->putJson("/api/event-plans/{$own->record_id}/seat-plans/{$ownSeatPlan->record_id}/assignments/{$ownAssignment->record_id}/position", [
+                'seat_x' => 10.5,
+                'seat_y' => 20.5,
+            ])
+            ->assertStatus(200);
+
+        // ... not on another partition's plan (404 from RequireEventPlanWriteAccess)
         $response = $this->authenticateAs($this->regularUser, $this->partition->record_id)
             ->putJson("/api/event-plans/{$otherEventPlan->record_id}/seat-plans/{$otherSeatPlan->record_id}/assignments/{$otherAssignment->record_id}/position", [
                 'seat_x' => 75.5,
                 'seat_y' => 25.5,
             ]);
 
-        $response->assertStatus(403);
+        $response->assertStatus(404);
+        $this->assertNull($otherAssignment->fresh()->seat_x);
     }
 
     /**

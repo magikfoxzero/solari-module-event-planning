@@ -65,35 +65,11 @@ class EventPlanDrawing extends BaseEntity
 
     /**
      * Get the parent event plan
+     *
+     * @return BelongsTo<EventPlan, $this>
      */
     public function eventPlan(): BelongsTo
     {
         return $this->belongsTo(EventPlan::class, 'event_plan_id', 'record_id');
-    }
-
-    /**
-     * Get bounding box
-     */
-    public function getBoundingBox(): array
-    {
-        $points = $this->points ?? [];
-        if (empty($points)) {
-            return ['x' => 0, 'y' => 0, 'width' => 0, 'height' => 0];
-        }
-
-        $xs = array_column($points, 'x');
-        $ys = array_column($points, 'y');
-
-        $minX = min($xs);
-        $maxX = max($xs);
-        $minY = min($ys);
-        $maxY = max($ys);
-
-        return [
-            'x' => $minX,
-            'y' => $minY,
-            'width' => $maxX - $minX,
-            'height' => $maxY - $minY,
-        ];
     }
 }
