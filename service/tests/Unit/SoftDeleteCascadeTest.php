@@ -10,6 +10,7 @@ use NewSolari\EventPlanning\Models\EventPlanDrawing;
 use NewSolari\EventPlanning\Models\EventPlanNode;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
+use PHPUnit\Framework\Attributes\Test;
 
 class SoftDeleteCascadeTest extends TestCase
 {
@@ -39,7 +40,7 @@ class SoftDeleteCascadeTest extends TestCase
         $this->user->setSystemUser(true);
     }
 
-    /** @test */
+    #[Test]
     public function it_cascades_event_plan_soft_delete_to_nodes_connections_drawings()
     {
         $eventPlan = EventPlan::createWithValidation([

@@ -17,6 +17,7 @@ use NewSolari\EventPlanning\Models\SeatAssignment;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
+use PHPUnit\Framework\Attributes\Test;
 
 class EventPlanningControllerTest extends TestCase
 {
@@ -157,11 +158,9 @@ class EventPlanningControllerTest extends TestCase
     // SECURITY TESTS - SQL INJECTION
     // ============================================
 
-    /**
-     * @test
-     * @group security
-     * @group sql_injection
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
+    #[\PHPUnit\Framework\Attributes\Group('sql_injection')]
     public function test_sql_injection_in_event_plan_title()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -174,11 +173,9 @@ class EventPlanningControllerTest extends TestCase
         $this->assertDatabaseHas('event_plans', ['record_id' => $this->eventPlan->record_id]);
     }
 
-    /**
-     * @test
-     * @group security
-     * @group sql_injection
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
+    #[\PHPUnit\Framework\Attributes\Group('sql_injection')]
     public function test_sql_injection_in_search_query()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -192,11 +189,9 @@ class EventPlanningControllerTest extends TestCase
     // SECURITY TESTS - XSS PREVENTION
     // ============================================
 
-    /**
-     * @test
-     * @group security
-     * @group xss
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
+    #[\PHPUnit\Framework\Attributes\Group('xss')]
     public function test_xss_in_event_plan_title()
     {
         $xssPayload = 'Safe text <script>alert("XSS")</script>';
@@ -215,11 +210,9 @@ class EventPlanningControllerTest extends TestCase
         $this->assertStringNotContainsString('<script>', $title);
     }
 
-    /**
-     * @test
-     * @group security
-     * @group xss
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
+    #[\PHPUnit\Framework\Attributes\Group('xss')]
     public function test_xss_in_event_plan_description()
     {
         $xssPayload = '<img src=x onerror=alert("XSS")>';
@@ -238,11 +231,9 @@ class EventPlanningControllerTest extends TestCase
     // PARTITION ISOLATION TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group authorization
-     * @group partition_isolation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
+    #[\PHPUnit\Framework\Attributes\Group('partition_isolation')]
     public function test_user_cannot_access_other_partition_event_plans()
     {
         // Create event plan in other partition
@@ -286,11 +277,9 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group authorization
-     * @group partition_isolation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
+    #[\PHPUnit\Framework\Attributes\Group('partition_isolation')]
     public function test_user_cannot_update_other_partition_event_plan()
     {
         $otherEventPlan = EventPlan::create([
@@ -322,11 +311,9 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group authorization
-     * @group partition_isolation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
+    #[\PHPUnit\Framework\Attributes\Group('partition_isolation')]
     public function test_user_cannot_delete_other_partition_event_plan()
     {
         $otherEventPlan = EventPlan::create([
@@ -356,10 +343,9 @@ class EventPlanningControllerTest extends TestCase
      * Without a partition header a regular user works in their home partition
      * (AuthenticationMiddleware falls back to it; only system users may go without one). This
      * asserted a 403 that came from the missing permission, not from anything partition-related.
-     *
-     * @test
-     * @group authorization
      */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_request_without_partition_id_works_in_the_regular_users_home_partition()
     {
         $own = $this->memberPlan('event-plan-own-04');
@@ -386,10 +372,8 @@ class EventPlanningControllerTest extends TestCase
     // not as a system user, who bypasses every check
     // ============================================
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_member_can_create_list_show_and_search_their_own_plan()
     {
         $as = fn () => $this->authenticateAs($this->regularUser, $this->partition->record_id);
@@ -405,10 +389,8 @@ class EventPlanningControllerTest extends TestCase
         $as()->getJson('/api/event-plans/stats')->assertStatus(200)->assertJsonPath('result.total', 1);
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_member_cannot_read_or_change_a_colleagues_private_plan()
     {
         // $this->eventPlan: private, created by another user (the system user)
@@ -425,10 +407,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertSame(0, SeatPlan::where('event_plan_id', $id)->count());
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_member_can_read_but_not_change_a_colleagues_public_plan()
     {
         $this->eventPlan->update(['is_public' => true]);
@@ -445,10 +425,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertDatabaseHas('event_plans', ['record_id' => $id, 'title' => 'Test Event', 'deleted' => false]);
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_read_only_member_can_read_but_not_create_update_or_delete()
     {
         $this->eventPlan->update(['is_public' => true]);
@@ -464,10 +442,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertDatabaseMissing('event_plans', ['title' => 'Nope']);
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_partition_member_without_event_planning_permissions_is_refused()
     {
         $outsider = IdentityUser::create([
@@ -489,10 +465,8 @@ class EventPlanningControllerTest extends TestCase
     // VALIDATION TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_create_event_plan_requires_title()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -504,10 +478,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_create_event_plan_validates_status()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -520,10 +492,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_update_event_plan_validates_end_date_after_start_date()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -543,10 +513,8 @@ class EventPlanningControllerTest extends TestCase
     // FUNCTIONAL TESTS - CRUD
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_list_event_plans()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -568,10 +536,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_create_event_plan()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -595,10 +561,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_show_event_plan()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -608,10 +572,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertJsonPath('result.event_plan.title', 'Test Event');
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_update_event_plan()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -630,10 +592,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_delete_event_plan()
     {
         $eventPlan = EventPlan::create([
@@ -654,10 +614,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertDatabaseHas('event_plans', ['record_id' => $eventPlan->record_id, 'deleted' => true]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_search_event_plans()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -666,10 +624,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_get_statistics()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -693,10 +649,8 @@ class EventPlanningControllerTest extends TestCase
     // FILTER AND PAGINATION TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_filter_event_plans_by_status()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -705,10 +659,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_filter_event_plans_by_event_type()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -717,10 +669,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_filter_event_plans_by_date_range()
     {
         $fromDate = now()->format('Y-m-d');
@@ -732,10 +682,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_pagination_works_correctly()
     {
         // Create additional event plans
@@ -776,10 +724,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_add_node_to_event_plan()
     {
         $this->createPerson();
@@ -812,10 +758,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_cannot_add_duplicate_node()
     {
         $this->createPerson();
@@ -838,10 +782,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_update_node()
     {
         $node = EventPlanNode::create([
@@ -882,10 +824,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_delete_node()
     {
         $node = EventPlanNode::create([
@@ -909,10 +849,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_cannot_add_node_to_other_partition_event_plan()
     {
         $otherEventPlan = EventPlan::create([
@@ -947,10 +885,8 @@ class EventPlanningControllerTest extends TestCase
     // CONNECTION TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_create_connection()
     {
         $node1 = EventPlanNode::create([
@@ -999,10 +935,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_delete_connection()
     {
         $node1 = EventPlanNode::create([
@@ -1048,10 +982,8 @@ class EventPlanningControllerTest extends TestCase
     // SEAT PLAN TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_create_seat_plan()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -1068,10 +1000,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_add_table_to_seat_plan()
     {
         $seatPlan = SeatPlan::create([
@@ -1098,10 +1028,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_assign_guest_to_seat()
     {
         $seatPlan = SeatPlan::create([
@@ -1140,10 +1068,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_cannot_assign_to_seat_exceeding_capacity()
     {
         $seatPlan = SeatPlan::create([
@@ -1176,10 +1102,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_cannot_assign_to_already_taken_seat()
     {
         $seatPlan = SeatPlan::create([
@@ -1226,10 +1150,8 @@ class EventPlanningControllerTest extends TestCase
     // GRAPH DATA TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_get_graph_data()
     {
         // Create some nodes and connections
@@ -1280,10 +1202,8 @@ class EventPlanningControllerTest extends TestCase
     // BATCH OPERATIONS TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_bulk_add_nodes()
     {
         // (places is not installed in this test app, so all three are people)
@@ -1307,9 +1227,8 @@ class EventPlanningControllerTest extends TestCase
     /**
      * A regular user may link their own, public or shared records, not a colleague's private
      * one (canLinkEntity is private; called directly so the rule itself is pinned).
-     *
-     * @test
      */
+    #[Test]
     public function test_link_rule_for_a_regular_user_owner_public_shared_private()
     {
         $check = new \ReflectionMethod(\NewSolari\EventPlanning\Controllers\EventPlanningController::class, 'canLinkEntity');
@@ -1336,9 +1255,8 @@ class EventPlanningControllerTest extends TestCase
     /**
      * Bulk add went around storeNode's check: any id was accepted, and nodes resolve and
      * display the record, so another partition's (or a missing) record must be refused here too.
-     *
-     * @test
      */
+    #[Test]
     public function test_bulk_add_refuses_records_outside_the_plan_partition()
     {
         $this->createPerson('person-bulk-ok');
@@ -1357,10 +1275,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertSame(0, EventPlanNode::where('event_plan_id', $this->eventPlan->record_id)->count(), 'all or nothing');
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_batch_update_positions()
     {
         $node1 = EventPlanNode::create([
@@ -1408,10 +1324,8 @@ class EventPlanningControllerTest extends TestCase
     // EDGE CASES
     // ============================================
 
-    /**
-     * @test
-     * @group edge_case
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('edge_case')]
     public function test_search_with_empty_query_returns_empty()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -1422,10 +1336,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertEmpty($data['result']['event_plans']);
     }
 
-    /**
-     * @test
-     * @group edge_case
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('edge_case')]
     public function test_search_with_short_query_returns_empty()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -1436,10 +1348,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertEmpty($data['result']['event_plans']);
     }
 
-    /**
-     * @test
-     * @group edge_case
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('edge_case')]
     public function test_show_non_existent_event_plan_returns_404()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -1448,10 +1358,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(404);
     }
 
-    /**
-     * @test
-     * @group edge_case
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('edge_case')]
     public function test_deleting_node_also_deletes_associated_connections()
     {
         $node1 = EventPlanNode::create([
@@ -1499,10 +1407,8 @@ class EventPlanningControllerTest extends TestCase
     // SECURITY TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group security
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
     public function test_sort_by_uses_whitelist_to_prevent_sql_injection()
     {
         // Create event plans with known dates
@@ -1534,10 +1440,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group security
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
     public function test_sort_dir_is_sanitized()
     {
         // Test with malicious sort_dir value - should fallback to 'desc'
@@ -1548,10 +1452,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group security
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
     public function test_search_with_special_characters_does_not_cause_errors()
     {
         // Create event plans with special characters in title
@@ -1594,10 +1496,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(200);
     }
 
-    /**
-     * @test
-     * @group security
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
     public function test_valid_sort_columns_work_correctly()
     {
         // Test that valid sort columns work
@@ -1611,10 +1511,8 @@ class EventPlanningControllerTest extends TestCase
         }
     }
 
-    /**
-     * @test
-     * @group security
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('security')]
     public function test_invalid_sort_column_falls_back_to_default()
     {
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
@@ -1628,10 +1526,8 @@ class EventPlanningControllerTest extends TestCase
     // SEAT POSITION TESTS
     // ============================================
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_update_seat_position()
     {
         $seatPlan = SeatPlan::create([
@@ -1679,10 +1575,8 @@ class EventPlanningControllerTest extends TestCase
         ]);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_reset_seat_position()
     {
         $seatPlan = SeatPlan::create([
@@ -1729,10 +1623,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertNotEquals(999, $assignment->seat_y);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_get_table_with_resolved_seat_positions()
     {
         $seatPlan = SeatPlan::create([
@@ -1805,10 +1697,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertEquals(30, $seat2['y']);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_can_apply_preset_positions_to_table()
     {
         $seatPlan = SeatPlan::create([
@@ -1872,10 +1762,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertNotEquals(888, $assignment2->seat_x);
     }
 
-    /**
-     * @test
-     * @group validation
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('validation')]
     public function test_update_seat_position_requires_coordinates()
     {
         $seatPlan = SeatPlan::create([
@@ -1917,10 +1805,8 @@ class EventPlanningControllerTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /**
-     * @test
-     * @group authorization
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('authorization')]
     public function test_cannot_update_seat_position_in_other_partition()
     {
         $otherEventPlan = EventPlan::create([
@@ -1993,10 +1879,8 @@ class EventPlanningControllerTest extends TestCase
         $this->assertNull($otherAssignment->fresh()->seat_x);
     }
 
-    /**
-     * @test
-     * @group functional
-     */
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\Group('functional')]
     public function test_seat_positions_for_different_table_types()
     {
         $seatPlan = SeatPlan::create([
