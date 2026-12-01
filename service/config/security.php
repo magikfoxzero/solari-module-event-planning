@@ -97,12 +97,13 @@ return [
     |--------------------------------------------------------------------------
     |
     | Maximum allowed request body size in bytes. Default is 2GB to support
-    | large file uploads. Set to 0 for unlimited (not recommended).
+    | large file uploads. 0 refuses every request with a body: there is no
+    | "unlimited" value (SecurityMiddleware answers 413 above the limit).
     |
     */
 
     // bytes, an int (env() gives the digits as text). Not a whole number: false, which
-    // SecurityMiddleware refuses (a misconfiguration, loud) - never 0, which means no limit
+    // SecurityMiddleware refuses (a misconfiguration, loud) - never 0, which refuses every body
     'max_request_size' => filter_var(env('SECURITY_MAX_REQUEST_SIZE', 2147483648), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]), // 2GB default
 
     /*
