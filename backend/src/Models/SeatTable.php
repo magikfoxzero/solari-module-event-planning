@@ -9,6 +9,14 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SeatTable extends BaseEntity
 {
+    /**
+     * A deleted table's guests go with it (SoftDeleteCascade). They stayed live until 2026-12-02:
+     * guests of no table, which the seat plan's assigned_count still counted.
+     *
+     * @var list<string>
+     */
+    protected static array $cascadeOnDelete = ['assignments'];
+
     protected $table = 'seat_tables';
 
     public const TABLE_TYPES = [
@@ -82,6 +90,50 @@ class SeatTable extends BaseEntity
         'assigned_count',
         'available_seats',
     ];
+
+    /**
+     * An update's validated fields with every cleared one (null) of a NOT NULL column replaced by
+     * what store gives a table sent without it (EventPlanningController::storeSeatTable(): the
+     * type's capacity and size, x and y 100, no rotation, the grey), and the capacity as an int:
+     * UpdateSeatTableRequest takes null for them, and the UPDATE then failed (a 500), as a plan's
+     * cleared timezone did (EventPlan::booted()). $currentType: the table's type, for a capacity
+     * or size cleared without a new type.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function withDefaults(array $data, string $currentType): array
+    {
+        $type = array_key_exists('table_type', $data) ? $data['table_type'] : $currentType;
+        $type = is_string($type) && array_key_exists($type, self::DEFAULT_CAPACITIES) ? $type : 'round';
+        if (array_key_exists('table_type', $data)) {
+            $data['table_type'] = $type;
+        }
+
+        $defaults = [
+            'capacity' => self::DEFAULT_CAPACITIES[$type],
+            'x' => 100,
+            'y' => 100,
+            'rotation' => 0,
+            'width' => self::DEFAULT_DIMENSIONS[$type]['width'],
+            'height' => self::DEFAULT_DIMENSIONS[$type]['height'],
+            'color' => '#e5e7eb',
+        ];
+        foreach ($defaults as $key => $value) {
+            if (array_key_exists($key, $data) && $data[$key] === null) {
+                $data[$key] = $value;
+            }
+        }
+
+        if (array_key_exists('capacity', $data)) {
+            $capacity = filter_var($data['capacity'], FILTER_VALIDATE_INT); // the rule is `integer`: 5 or "5"
+            if ($capacity !== false) {
+                $data['capacity'] = $capacity;
+            }
+        }
+
+        return $data;
+    }
 
     /**
      * Get the seat plan that owns this table.

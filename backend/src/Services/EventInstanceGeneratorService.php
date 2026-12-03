@@ -347,8 +347,9 @@ class EventInstanceGeneratorService
      *
      * Deleted as the events module deletes an event (MiniAppBase::deleteDataItem():
      * deleteWithValidation(), a soft delete whose deleting hooks also soft-delete its
-     * relationships and shares), which records $deletedBy as deleted_by (Event's $fillable lists
-     * it; until 2026-11-29 it did not, and this set it by forceFill()).
+     * relationships and shares, and whose cascade its participants), which records $deletedBy as
+     * deleted_by (Event's $fillable lists it; until 2026-11-29 it did not, and this set it by
+     * forceFill()).
      *
      * @throws \RuntimeException when $from is given and the pattern has no event plan (no timezone)
      */
@@ -387,7 +388,13 @@ class EventInstanceGeneratorService
                     ->where('entity_id', $event->record_id)
                     ->delete();
 
-                // Delete the event
+                // Delete the event, and its participants (its guests) with it: the events
+                // package's Event cascades its soft delete to them with $deletedBy as deleted_by
+                // (Event::$cascadeOnDelete, FIXUP-2's EVT-06, 2026-12-02). They stayed live under
+                // the deleted event until 2026-12-02 (EVENTPLAN); the raw update of
+                // event_participants made here then matched no row after the cascade and was
+                // removed (FIXUP-4), with the deleted_at it set, which core's soft delete does
+                // not use (deleted and deleted_by say it).
                 $event->deleteWithValidation($deletedBy);
                 $deletedCount++;
             }

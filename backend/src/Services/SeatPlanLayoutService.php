@@ -2,6 +2,7 @@
 
 namespace NewSolari\EventPlanning\Services;
 
+use Illuminate\Support\Facades\DB;
 use NewSolari\EventPlanning\Models\SeatPlan;
 use NewSolari\EventPlanning\Models\SeatTable;
 
@@ -186,7 +187,10 @@ class SeatPlanLayoutService
     }
 
     /**
-     * Auto-assign guests to tables based on capacity.
+     * Auto-assign guests to tables based on capacity: each to the first free seat (1..capacity)
+     * of the first table, by table number, that has one. One transaction with every table of the
+     * seat plan locked first (Seating), so no other request seats a guest meanwhile; a seat a
+     * removed guest still holds is freed (Seating::releaseRemoved(): it was a 500).
      *
      * @param list<string> $guestIds person ids ($byPerson) or guest names
      * @return array{assigned: int, remaining: int, assignments: list<\NewSolari\EventPlanning\Models\SeatAssignment>}
@@ -197,6 +201,21 @@ class SeatPlanLayoutService
         string $partitionId,
         bool $byPerson = true
     ): array {
+        return DB::transaction(function () use ($seatPlan, $guestIds, $partitionId, $byPerson): array {
+            Seating::lockTablesOf($seatPlan->record_id);
+
+            return $this->seatGuests($seatPlan, $guestIds, $partitionId, $byPerson);
+        });
+    }
+
+    /**
+     * autoAssignGuests()'s work, with the tables locked.
+     *
+     * @param list<string> $guestIds
+     * @return array{assigned: int, remaining: int, assignments: list<\NewSolari\EventPlanning\Models\SeatAssignment>}
+     */
+    private function seatGuests(SeatPlan $seatPlan, array $guestIds, string $partitionId, bool $byPerson): array
+    {
         $assigned = [];
         $tables = $seatPlan->tables()
             ->with('assignments')
@@ -226,6 +245,7 @@ class SeatPlanLayoutService
                     $assignmentData['guest_name'] = $guestIds[$guestIndex];
                 }
 
+                Seating::releaseRemoved($table->record_id, $seatNumber);
                 $assignment = $table->assignments()->create($assignmentData);
                 $assigned[] = $assignment;
                 $guestIndex++;

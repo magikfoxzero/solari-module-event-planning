@@ -9,6 +9,14 @@ use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class SeatPlan extends BaseEntity
 {
+    /**
+     * A deleted seat plan's tables go with it, and their guests with them (SoftDeleteCascade).
+     * They stayed live until 2026-12-02.
+     *
+     * @var list<string>
+     */
+    protected static array $cascadeOnDelete = ['tables'];
+
     protected $table = 'seat_plans';
 
     public const LAYOUT_TYPES = [
@@ -71,7 +79,10 @@ class SeatPlan extends BaseEntity
     }
 
     /**
-     * Get all assignments through tables.
+     * Get all assignments through tables: the live guests of its live tables. The relation applies
+     * the guests' soft-delete scope but not the tables' (Laravel filters a through model only for
+     * its own SoftDeletes, not core's), so assigned_count counted the guests of deleted tables
+     * until 2026-12-02; tables now take their guests with them ($cascadeOnDelete) as well.
      *
      * @return HasManyThrough<SeatAssignment, SeatTable, $this>
      */
@@ -84,7 +95,7 @@ class SeatPlan extends BaseEntity
             'seat_table_id', // Foreign key on seat_assignments
             'record_id', // Local key on seat_plans
             'record_id' // Local key on seat_tables
-        );
+        )->where('seat_tables.deleted', false);
     }
 
     /**

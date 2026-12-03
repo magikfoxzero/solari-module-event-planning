@@ -33,6 +33,7 @@ use NewSolari\EventPlanning\Requests\UpdateSeatAssignmentRequest;
 use NewSolari\EventPlanning\Services\CalendarService;
 use NewSolari\EventPlanning\Services\EventInstanceGeneratorService;
 use NewSolari\EventPlanning\Services\SeatPlanLayoutService;
+use NewSolari\EventPlanning\Services\Seating;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -380,6 +381,13 @@ class EventPlanningController extends BaseController
 
             $deletedBy = $user->getRecordId();
             $deletedEvents = DB::transaction(function () use ($eventPlan, $deletedBy): int {
+                // its seating goes with it ($cascadeOnDelete: seat plans, their tables, their
+                // guests): its tables are locked first (Seating), so a guest seated meanwhile is
+                // either taken with them or refused, never left at a deleted table. Locking reads
+                // only until then: InnoDB takes a transaction's snapshot at its first plain read
+                foreach ($this->seatPlansOf($eventPlan)->lockForUpdate()->get() as $seatPlan) {
+                    Seating::lockTablesOf($seatPlan->record_id);
+                }
                 $generator = new EventInstanceGeneratorService();
                 $deleted = 0;
                 foreach ($eventPlan->recurringPatterns()->get() as $pattern) {
@@ -387,7 +395,7 @@ class EventPlanningController extends BaseController
                     $pattern->setRelation('eventPlan', $eventPlan);
                     $deleted += $generator->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
                 }
-                $eventPlan->delete(); // and, by its cascade, the patterns
+                $eventPlan->delete(); // and, by its cascade, the patterns and the seating
 
                 return $deleted;
             });
@@ -1766,7 +1774,11 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Seat plan not found', 404);
             }
 
-            $seatPlan->delete();
+            // with its tables and their guests ($cascadeOnDelete), its tables locked first (Seating)
+            DB::transaction(function () use ($seatPlan): void {
+                Seating::lockTablesOf($seatPlan->record_id);
+                $seatPlan->delete();
+            });
 
             return $this->successResponse([
                 'message' => 'Seat plan deleted successfully',
@@ -1877,10 +1889,32 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Table not found', 404);
             }
 
-            $table->update($request->validated());
+            // A cleared field is what store gives a table sent without it (the columns are NOT
+            // NULL: a null was a 500), and the capacity never drops below a guest's seat (it did:
+            // a guest at seat 6 of a table cut to 5 seats). The table is locked (Seating) so no
+            // guest is seated past the new capacity meanwhile.
+            $data = SeatTable::withDefaults($request->validated(), $table->table_type);
+            $updated = DB::transaction(function () use ($table, $planId, $data): SeatTable|string|null {
+                $locked = Seating::lockTables($planId, [$table->record_id])[$table->record_id] ?? null;
+                if ($locked === null) {
+                    return null;
+                }
+                if (array_key_exists('capacity', $data) && is_int($data['capacity']) && $data['capacity'] < Seating::highestSeat($locked)) {
+                    return Seating::BELOW_A_SEAT;
+                }
+                $locked->update($data);
+
+                return $locked;
+            });
+            if ($updated === null) {
+                return $this->errorResponse('Table not found', 404);
+            }
+            if (is_string($updated)) {
+                return $this->errorResponse($updated, 422);
+            }
 
             return $this->successResponse([
-                'table' => $table,
+                'table' => $updated,
                 'message' => 'Table updated successfully',
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -1917,7 +1951,16 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Table not found', 404);
             }
 
-            $table->delete();
+            // with its guests ($cascadeOnDelete), the table locked first (Seating): a guest seated
+            // meanwhile is taken with it, or refused once it is gone
+            $deleted = DB::transaction(function () use ($table, $planId): bool {
+                $locked = Seating::lockTables($planId, [$table->record_id])[$table->record_id] ?? null;
+
+                return $locked !== null && $locked->delete();
+            });
+            if (! $deleted) {
+                return $this->errorResponse('Table not found', 404);
+            }
 
             return $this->successResponse([
                 'message' => 'Table deleted successfully',
@@ -2019,39 +2062,44 @@ class EventPlanningController extends BaseController
             }
 
             $data = $request->validated();
+            $tableId = ArrayShape::string($data, 'seat_table_id', DataOrigin::Input);
+            $seatNumber = $this->validatedInteger($data, 'seat_number', 'seat_number');
 
             // Verify table exists and belongs to this seat plan
-            $table = $this->seatTablesOf($eventPlan, $planId)
-                ->where('record_id', $data['seat_table_id'])
-                ->firstOrFail();
-
-            // Check if seat is already taken
-            $existingAssignment = SeatAssignment::where('seat_table_id', $data['seat_table_id'])
-                ->where('seat_number', $data['seat_number'])
-                ->first();
-
-            if ($existingAssignment) {
-                return $this->errorResponse('Seat is already assigned', 422);
+            if (! $this->seatTablesOf($eventPlan, $planId)->where('record_id', $tableId)->exists()) {
+                return $this->errorResponse('Table not found', 404); // was firstOrFail(): a 500
             }
 
-            // Check if seat number is valid
-            if ($data['seat_number'] > $table->capacity) {
-                return $this->errorResponse('Seat number exceeds table capacity', 422);
-            }
+            // the seat's checks and the insert under the table's lock (Seating): a free seat inside
+            // the capacity, a removed guest's row moved out of its way
+            $assignment = DB::transaction(function () use ($planId, $tableId, $seatNumber, $seatPlan, $data): SeatAssignment|string {
+                $table = Seating::lockTables($planId, [$tableId])[$tableId] ?? null;
+                if ($table === null) {
+                    return 'Table not found';
+                }
+                $refusal = Seating::refusal($table, $seatNumber);
+                if ($refusal !== null) {
+                    return $refusal;
+                }
+                Seating::releaseRemoved($tableId, $seatNumber);
 
-            $assignment = SeatAssignment::create([
-                'record_id' => Str::uuid()->toString(),
-                'partition_id' => $seatPlan->partition_id,
-                'seat_table_id' => $data['seat_table_id'],
-                'person_id' => $data['person_id'] ?? null,
-                'guest_name' => $data['guest_name'] ?? null,
-                'guest_email' => $data['guest_email'] ?? null,
-                'seat_number' => $data['seat_number'],
-                'dietary_requirements' => $data['dietary_requirements'] ?? null,
-                'accessibility_needs' => $data['accessibility_needs'] ?? null,
-                'notes' => $data['notes'] ?? null,
-                'rsvp_status' => $data['rsvp_status'] ?? 'pending',
-            ]);
+                return SeatAssignment::create([
+                    'record_id' => Str::uuid()->toString(),
+                    'partition_id' => $seatPlan->partition_id,
+                    'seat_table_id' => $tableId,
+                    'person_id' => $data['person_id'] ?? null,
+                    'guest_name' => $data['guest_name'] ?? null,
+                    'guest_email' => $data['guest_email'] ?? null,
+                    'seat_number' => $seatNumber,
+                    'dietary_requirements' => $data['dietary_requirements'] ?? null,
+                    'accessibility_needs' => $data['accessibility_needs'] ?? null,
+                    'notes' => $data['notes'] ?? null,
+                    'rsvp_status' => $data['rsvp_status'] ?? 'pending',
+                ]);
+            });
+            if (is_string($assignment)) {
+                return $this->errorResponse($assignment, $assignment === 'Table not found' ? 404 : 422);
+            }
 
             $assignment->load('person');
 
@@ -2093,22 +2141,45 @@ class EventPlanningController extends BaseController
             }
 
             $data = $request->validated();
-
-            // If changing seat, validate it's available
-            if (isset($data['seat_number']) && $data['seat_number'] !== $assignment->seat_number) {
-                $tableId = $data['seat_table_id'] ?? $assignment->seat_table_id;
-
-                $existing = SeatAssignment::where('seat_table_id', $tableId)
-                    ->where('seat_number', $data['seat_number'])
-                    ->where('record_id', '!=', $assignmentId)
-                    ->first();
-
-                if ($existing) {
-                    return $this->errorResponse('Seat is already assigned', 422);
-                }
+            // the table and the seat sent (null: the ones the guest has)
+            $tableSent = array_key_exists('seat_table_id', $data) ? ArrayShape::string($data, 'seat_table_id', DataOrigin::Input) : null;
+            $seatSent = array_key_exists('seat_number', $data) ? $this->validatedInteger($data, 'seat_number', 'seat_number') : null;
+            if ($seatSent !== null) {
+                $data['seat_number'] = $seatSent;
             }
 
-            $assignment->update($data);
+            // A move is checked like a new seat (it was checked only when the seat number changed,
+            // and never against the capacity: a seat past it, or another table's taken seat, a
+            // 500), under the locks of both tables (Seating); the guest is read again under them,
+            // so a guest removed or moved meanwhile is judged as it is now.
+            $updated = DB::transaction(function () use ($eventPlan, $planId, $assignment, $assignmentId, $tableSent, $seatSent, $data): SeatAssignment|string {
+                $locked = Seating::lockTables($planId, array_filter([$assignment->seat_table_id, $tableSent]));
+                $current = $this->seatAssignmentsOf($eventPlan, $planId)->where('record_id', $assignmentId)->lockForUpdate()->first();
+                if ($current === null) {
+                    return 'Assignment not found';
+                }
+                $tableId = $tableSent ?? $current->seat_table_id;
+                $seatNumber = $seatSent ?? $current->seat_number;
+                if ($tableId !== $current->seat_table_id || $seatNumber !== $current->seat_number) {
+                    // moved meanwhile to a table not locked above: lock it now
+                    $table = $locked[$tableId] ?? (Seating::lockTables($planId, [$tableId])[$tableId] ?? null);
+                    if ($table === null) {
+                        return 'Table not found';
+                    }
+                    $refusal = Seating::refusal($table, $seatNumber, $assignmentId);
+                    if ($refusal !== null) {
+                        return $refusal;
+                    }
+                    Seating::releaseRemoved($tableId, $seatNumber);
+                }
+                $current->update($data);
+
+                return $current;
+            });
+            if (is_string($updated)) {
+                return $this->errorResponse($updated, in_array($updated, ['Assignment not found', 'Table not found'], true) ? 404 : 422);
+            }
+            $assignment = $updated;
             $assignment->load('person');
 
             return $this->successResponse([
@@ -2476,20 +2547,29 @@ class EventPlanningController extends BaseController
             [$created, $errors] = DB::transaction(function () use ($assignments, $seatPlan): array {
                 $created = [];
                 $errors = [];
+                // every table the request names, locked first, in one go (Seating)
+                $locked = Seating::lockTables($seatPlan->record_id, array_map(
+                    fn (array $item): string => ArrayShape::string($item, 'seat_table_id', DataOrigin::Input),
+                    $assignments
+                ));
 
                 foreach ($assignments as $i => $assignmentData) {
                     $tableId = ArrayShape::string($assignmentData, 'seat_table_id', DataOrigin::Input);
                     $seatNumber = $this->validatedInteger($assignmentData, 'seat_number', "assignments.{$i}.seat_number");
 
-                    // Check if seat is available
-                    $existing = SeatAssignment::where('seat_table_id', $tableId)
-                        ->where('seat_number', $seatNumber)
-                        ->first();
-
-                    if ($existing) {
-                        $errors[] = "Seat {$seatNumber} at table is already assigned";
+                    // the seat's rules, as for one guest: a free seat inside the table's capacity
+                    // (the capacity was never checked here: seat 5 of a 4-seat table was taken)
+                    $table = $locked[$tableId] ?? null;
+                    $refusal = $table === null ? 'Table not found' : Seating::refusal($table, $seatNumber);
+                    if ($refusal !== null) {
+                        $errors[] = match ($refusal) {
+                            Seating::SEAT_TAKEN => "Seat {$seatNumber} at table is already assigned",
+                            Seating::OVER_CAPACITY => "Seat {$seatNumber} exceeds the table's capacity",
+                            default => "Seat {$seatNumber}: table not found",
+                        };
                         continue;
                     }
+                    Seating::releaseRemoved($tableId, $seatNumber);
 
                     $assignment = SeatAssignment::create([
                         'record_id' => Str::uuid()->toString(),

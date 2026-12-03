@@ -21,11 +21,12 @@ class EventPlan extends BaseEntity
     use HasUnifiedRelationships, Shareable;
 
     /**
-     * Relationships to cascade soft delete.
+     * Relationships to cascade soft delete: the seating too (seat plans, and through theirs their
+     * tables and guests), which stayed live under a deleted plan until 2026-12-02.
      *
      * @var list<string>
      */
-    protected static array $cascadeOnDelete = ['nodes', 'connections', 'drawings', 'recurringPatterns'];
+    protected static array $cascadeOnDelete = ['nodes', 'connections', 'drawings', 'recurringPatterns', 'seatPlans'];
 
     protected $table = 'event_plans';
     protected $primaryKey = 'record_id';
@@ -183,6 +184,16 @@ class EventPlan extends BaseEntity
     public function recurringPatterns(): HasMany
     {
         return $this->hasMany(RecurringEventPattern::class, 'event_plan_id', 'record_id');
+    }
+
+    /**
+     * Get seat plans
+     *
+     * @return HasMany<SeatPlan, $this>
+     */
+    public function seatPlans(): HasMany
+    {
+        return $this->hasMany(SeatPlan::class, 'event_plan_id', 'record_id');
     }
 
     /**
