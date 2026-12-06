@@ -8,41 +8,53 @@
     "packages": [
         {
             "name": "anthropic-ai/sdk",
-            "version": "v0.4.0",
+            "version": "v1.16.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/anthropics/anthropic-sdk-php.git",
-                "reference": "b3d72ddf236fadba639a9f4a63f22b2f9535c34b"
+                "reference": "bdb40d19c7ad4d140bed384012209cbde9eb96dc"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/anthropics/anthropic-sdk-php/zipball/b3d72ddf236fadba639a9f4a63f22b2f9535c34b",
-                "reference": "b3d72ddf236fadba639a9f4a63f22b2f9535c34b",
+                "url": "https://api.github.com/repos/anthropics/anthropic-sdk-php/zipball/bdb40d19c7ad4d140bed384012209cbde9eb96dc",
+                "reference": "bdb40d19c7ad4d140bed384012209cbde9eb96dc",
                 "shasum": ""
             },
             "require": {
+                "open-telemetry/api": "^1.0",
                 "php": "^8.1",
                 "php-http/discovery": "^1",
                 "psr/http-client": "^1",
                 "psr/http-client-implementation": "^1",
                 "psr/http-factory-implementation": "^1",
-                "psr/http-message": "^1|^2"
+                "psr/http-message": "^1|^2",
+                "standard-webhooks/standard-webhooks": "^1"
             },
             "require-dev": {
+                "aws/aws-sdk-php": "^3.368",
                 "friendsofphp/php-cs-fixer": "^3",
+                "google/auth": "^1.49",
+                "guzzlehttp/guzzle": "^7",
+                "mcp/sdk": "^0.7.1",
                 "nyholm/psr7": "^1",
+                "open-telemetry/sdk": "^1.0",
                 "pestphp/pest": "^3",
+                "php-http/mock-client": "^1",
                 "phpstan/extension-installer": "^1",
-                "phpstan/phpstan": "^2",
+                "phpstan/phpstan": "2.2.13",
                 "phpstan/phpstan-phpunit": "^2",
                 "phpunit/phpunit": "^11",
                 "symfony/http-client": "^7"
             },
+            "suggest": {
+                "aws/aws-sdk-php": "Allows using the AWS Bedrock, AWS gateway, and Bedrock Mantle SDKs",
+                "google/auth": "Allows using the Google Vertex and Google Cloud gateway SDKs",
+                "mcp/sdk": "Required to use the BetaMcp helpers for integrating MCP servers with the Anthropic SDK"
+            },
             "type": "library",
             "autoload": {
                 "files": [
-                    "src/Core.php",
-                    "src/Client.php"
+                    "src/Version.php"
                 ],
                 "psr-4": {
                     "Anthropic\\": "src/"
@@ -50,15 +62,15 @@
             },
             "notification-url": "https://packagist.org/downloads/",
             "license": [
-                "MIT"
+                "Apache-2.0"
             ],
             "description": "Anthropic PHP SDK",
             "support": {
                 "issues": "https://github.com/anthropics/anthropic-sdk-php/issues",
-                "source": "https://github.com/anthropics/anthropic-sdk-php/tree/v0.4.0"
+                "source": "https://github.com/anthropics/anthropic-sdk-php/tree/v1.16.0"
             },
-            "time": "2025-11-24T23:38:33+00:00",
-            "published-time": "2025-11-25T21:46:24+00:00"
+            "time": "2026-12-01T16:37:39+00:00",
+            "published-time": "2026-12-01T16:39:42+00:00"
         },
         {
             "name": "brick/math",
@@ -2700,16 +2712,16 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-ai-service.git",
-                "reference": "78b1d2669d7ec8fb39c025f1304db3e89f464296"
+                "reference": "bcc17dca4ed6867e96ad1c67025cff5db7f48026"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-ai-service/zipball/78b1d2669d7ec8fb39c025f1304db3e89f464296",
-                "reference": "78b1d2669d7ec8fb39c025f1304db3e89f464296",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-ai-service/zipball/bcc17dca4ed6867e96ad1c67025cff5db7f48026",
+                "reference": "bcc17dca4ed6867e96ad1c67025cff5db7f48026",
                 "shasum": ""
             },
             "require": {
-                "anthropic-ai/sdk": "^0.4.0",
+                "anthropic-ai/sdk": "^1.16",
                 "newsolari/core": "^1.0 || @dev",
                 "php": "^8.2"
             },
@@ -2740,7 +2752,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-ai-service/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-ai-service/issues"
             },
-            "time": "2026-12-03T07:59:04+00:00"
+            "time": "2026-12-06T02:10:57+00:00"
         },
         {
             "name": "newsolari/budgets",
@@ -2748,12 +2760,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-budgets.git",
-                "reference": "ba6a17475267f98ad2b01a4151f5d71b555ee6fd"
+                "reference": "392403b4be1c2441a30bbe618dde076606f7ae79"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-budgets/zipball/ba6a17475267f98ad2b01a4151f5d71b555ee6fd",
-                "reference": "ba6a17475267f98ad2b01a4151f5d71b555ee6fd",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-budgets/zipball/392403b4be1c2441a30bbe618dde076606f7ae79",
+                "reference": "392403b4be1c2441a30bbe618dde076606f7ae79",
                 "shasum": ""
             },
             "require": {
@@ -2787,7 +2799,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-budgets/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-budgets/issues"
             },
-            "time": "2026-12-02T07:49:17+00:00"
+            "time": "2026-12-03T08:05:36+00:00"
         },
         {
             "name": "newsolari/core",
@@ -2795,12 +2807,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/magikfoxzero/solari-core.git",
-                "reference": "cb7f55e27dc1807b300b833372b762b96b3f323f"
+                "reference": "544bf679e76684ade5693c9304b9db10fd167545"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-core/zipball/cb7f55e27dc1807b300b833372b762b96b3f323f",
-                "reference": "cb7f55e27dc1807b300b833372b762b96b3f323f",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-core/zipball/544bf679e76684ade5693c9304b9db10fd167545",
+                "reference": "544bf679e76684ade5693c9304b9db10fd167545",
                 "shasum": ""
             },
             "require": {
@@ -2836,7 +2848,7 @@
                 "source": "https://github.com/magikfoxzero/solari-core/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-core/issues"
             },
-            "time": "2026-12-03T07:58:28+00:00"
+            "time": "2026-12-06T02:10:39+00:00"
         },
         {
             "name": "newsolari/event-planning",
@@ -2888,12 +2900,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-events.git",
-                "reference": "f1479980acbf6ca8e494e670a270253d91b3b6ae"
+                "reference": "d7ff2e628847d6f32fd600806db764f70b8b32e2"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-events/zipball/f1479980acbf6ca8e494e670a270253d91b3b6ae",
-                "reference": "f1479980acbf6ca8e494e670a270253d91b3b6ae",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-events/zipball/d7ff2e628847d6f32fd600806db764f70b8b32e2",
+                "reference": "d7ff2e628847d6f32fd600806db764f70b8b32e2",
                 "shasum": ""
             },
             "require": {
@@ -2928,7 +2940,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-events/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-events/issues"
             },
-            "time": "2026-12-03T07:58:41+00:00"
+            "time": "2026-12-06T02:10:47+00:00"
         },
         {
             "name": "newsolari/files",
@@ -2936,12 +2948,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-files.git",
-                "reference": "620d87a461f2f758bedbd4aad56be20fa0745ffb"
+                "reference": "55550dca315a7c71e26ee190b002cbffe44fc611"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-files/zipball/620d87a461f2f758bedbd4aad56be20fa0745ffb",
-                "reference": "620d87a461f2f758bedbd4aad56be20fa0745ffb",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-files/zipball/55550dca315a7c71e26ee190b002cbffe44fc611",
+                "reference": "55550dca315a7c71e26ee190b002cbffe44fc611",
                 "shasum": ""
             },
             "require": {
@@ -2977,7 +2989,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-files/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-files/issues"
             },
-            "time": "2026-12-03T07:59:06+00:00"
+            "time": "2026-12-06T02:10:59+00:00"
         },
         {
             "name": "newsolari/identity",
@@ -2985,12 +2997,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-identity.git",
-                "reference": "8da0eab2f16c73cd822a698fd4bf3aa823e9b82e"
+                "reference": "4b8fa8b6e471c1ddd318b238fffea8944a05e17b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-identity/zipball/8da0eab2f16c73cd822a698fd4bf3aa823e9b82e",
-                "reference": "8da0eab2f16c73cd822a698fd4bf3aa823e9b82e",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-identity/zipball/4b8fa8b6e471c1ddd318b238fffea8944a05e17b",
+                "reference": "4b8fa8b6e471c1ddd318b238fffea8944a05e17b",
                 "shasum": ""
             },
             "require": {
@@ -3022,7 +3034,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-identity/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-identity/issues"
             },
-            "time": "2026-12-03T07:59:29+00:00"
+            "time": "2026-12-03T08:06:01+00:00"
         },
         {
             "name": "newsolari/people",
@@ -3030,12 +3042,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-people.git",
-                "reference": "8523d4beb465d2111582b3d2a759e3e46a5a2bee"
+                "reference": "67ccb5798001676a4c4c6847a07e649d8d01809c"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-people/zipball/8523d4beb465d2111582b3d2a759e3e46a5a2bee",
-                "reference": "8523d4beb465d2111582b3d2a759e3e46a5a2bee",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-people/zipball/67ccb5798001676a4c4c6847a07e649d8d01809c",
+                "reference": "67ccb5798001676a4c4c6847a07e649d8d01809c",
                 "shasum": ""
             },
             "require": {
@@ -3070,7 +3082,7 @@
                 "source": "https://github.com/magikfoxzero/solari-module-people/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-module-people/issues"
             },
-            "time": "2026-12-03T07:58:40+00:00"
+            "time": "2026-12-03T08:05:20+00:00"
         },
         {
             "name": "nunomaduro/termwind",
@@ -3159,6 +3171,143 @@
             ],
             "time": "2026-11-07T03:57:16+00:00",
             "published-time": "2026-11-07T04:01:24+00:00"
+        },
+        {
+            "name": "open-telemetry/api",
+            "version": "1.13.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/opentelemetry-php/api.git",
+                "reference": "2dace793114f43ce879c15cbbd34411add11272d"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/opentelemetry-php/api/zipball/2dace793114f43ce879c15cbbd34411add11272d",
+                "reference": "2dace793114f43ce879c15cbbd34411add11272d",
+                "shasum": ""
+            },
+            "require": {
+                "open-telemetry/context": "^1.4",
+                "php": "^8.2",
+                "psr/log": "^1.1|^2.0|^3.0"
+            },
+            "conflict": {
+                "open-telemetry/sdk": "<=1.11",
+                "open-telemetry/sdk-configuration": "<0.10"
+            },
+            "suggest": {
+                "symfony/config": "To implement a ComponentProvider for declarative configuration"
+            },
+            "type": "library",
+            "extra": {
+                "spi": {
+                    "OpenTelemetry\\API\\Configuration\\Config\\ComponentProvider": [
+                        "OpenTelemetry\\API\\Baggage\\Propagation\\Config\\TextMapPropagatorBaggage",
+                        "OpenTelemetry\\API\\Trace\\Propagation\\Config\\TextMapPropagatorTraceContext"
+                    ],
+                    "OpenTelemetry\\API\\Instrumentation\\AutoInstrumentation\\HookManagerInterface": [
+                        "OpenTelemetry\\API\\Instrumentation\\AutoInstrumentation\\ExtensionHookManager"
+                    ]
+                },
+                "branch-alias": {
+                    "dev-main": "1.13.x-dev"
+                }
+            },
+            "autoload": {
+                "files": [
+                    "Trace/functions.php"
+                ],
+                "psr-4": {
+                    "OpenTelemetry\\API\\": "."
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "authors": [
+                {
+                    "name": "opentelemetry-php contributors",
+                    "homepage": "https://github.com/open-telemetry/opentelemetry-php/graphs/contributors"
+                }
+            ],
+            "description": "API for OpenTelemetry PHP.",
+            "keywords": [
+                "Metrics",
+                "api",
+                "apm",
+                "logging",
+                "opentelemetry",
+                "otel",
+                "tracing"
+            ],
+            "support": {
+                "chat": "https://app.slack.com/client/T08PSQ7BQ/C01NFPCV44V",
+                "docs": "https://opentelemetry.io/docs/languages/php",
+                "issues": "https://github.com/open-telemetry/opentelemetry-php/issues",
+                "source": "https://github.com/open-telemetry/opentelemetry-php"
+            },
+            "time": "2026-11-26T01:07:02+00:00",
+            "published-time": "2026-11-26T01:12:13+00:00"
+        },
+        {
+            "name": "open-telemetry/context",
+            "version": "1.6.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/opentelemetry-php/context.git",
+                "reference": "711e7291d9cf8a984c059c5afd926e45ab444b7f"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/opentelemetry-php/context/zipball/711e7291d9cf8a984c059c5afd926e45ab444b7f",
+                "reference": "711e7291d9cf8a984c059c5afd926e45ab444b7f",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^8.2"
+            },
+            "suggest": {
+                "ext-ffi": "To allow context switching in Fibers"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-main": "1.6.x-dev"
+                }
+            },
+            "autoload": {
+                "files": [
+                    "fiber/initialize_fiber_handler.php"
+                ],
+                "psr-4": {
+                    "OpenTelemetry\\Context\\": "."
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "Apache-2.0"
+            ],
+            "authors": [
+                {
+                    "name": "opentelemetry-php contributors",
+                    "homepage": "https://github.com/open-telemetry/opentelemetry-php/graphs/contributors"
+                }
+            ],
+            "description": "Context implementation for OpenTelemetry PHP.",
+            "keywords": [
+                "Context",
+                "opentelemetry",
+                "otel"
+            ],
+            "support": {
+                "chat": "https://app.slack.com/client/T08PSQ7BQ/C01NFPCV44V",
+                "docs": "https://opentelemetry.io/docs/languages/php",
+                "issues": "https://github.com/open-telemetry/opentelemetry-php/issues",
+                "source": "https://github.com/open-telemetry/opentelemetry-php"
+            },
+            "time": "2026-11-05T11:54:49+00:00",
+            "published-time": "2026-11-05T12:00:45+00:00"
         },
         {
             "name": "paragonie/constant_time_encoding",
@@ -4421,6 +4570,52 @@
             ],
             "time": "2026-09-12T19:02:49+00:00",
             "published-time": "2026-09-12T19:03:18+00:00"
+        },
+        {
+            "name": "standard-webhooks/standard-webhooks",
+            "version": "v1.4.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/standard-webhooks/standard-webhooks.git",
+                "reference": "0e866a9b06be9eb59ac7cc5b4bed10725a16c830"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/standard-webhooks/standard-webhooks/zipball/0e866a9b06be9eb59ac7cc5b4bed10725a16c830",
+                "reference": "0e866a9b06be9eb59ac7cc5b4bed10725a16c830",
+                "shasum": ""
+            },
+            "require": {
+                "php": "^8.0"
+            },
+            "require-dev": {
+                "phpunit/phpunit": "^9.0 || ^10.0"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "StandardWebhooks\\": "libraries/php/src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "description": "Standard Webhooks - Open source tools and guidelines for sending webhooks easily, securely, and reliably",
+            "homepage": "https://www.standardwebhooks.com",
+            "keywords": [
+                "hmac",
+                "signature",
+                "standard-webhooks",
+                "verification",
+                "webhooks"
+            ],
+            "support": {
+                "issues": "https://github.com/standard-webhooks/standard-webhooks/issues",
+                "source": "https://github.com/standard-webhooks/standard-webhooks/tree/v1.4.0"
+            },
+            "time": "2026-12-02T17:17:39+00:00",
+            "published-time": "2026-12-02T20:48:33+00:00"
         },
         {
             "name": "symfony/clock",
