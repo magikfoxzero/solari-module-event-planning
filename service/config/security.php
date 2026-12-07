@@ -106,16 +106,6 @@ return [
     // SecurityMiddleware refuses (a misconfiguration, loud) - never 0, which refuses every body
     'max_request_size' => filter_var(env('SECURITY_MAX_REQUEST_SIZE', 2147483648), FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]), // 2GB default
 
-    /*
-    |--------------------------------------------------------------------------
-    | Naughty Words List
-    |--------------------------------------------------------------------------
-    |
-    | Comma-separated list of words to filter from user-generated content.
-    | The NaughtyWordsFilter middleware and NoNaughtyWords validation rule
-    | use this list. Empty string disables filtering.
-    |
-    */
-
-    'naughty_words_list' => env('NAUGHTY_WORDS_LIST', ''),
+    // No naughty_words_list here: every service reads core's one list (newsolari/core
+    // config/security.php, which CoreServiceProvider merges under this file; A-12).
 ];

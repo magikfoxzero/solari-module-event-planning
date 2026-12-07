@@ -1324,28 +1324,54 @@ class EventPlanningControllerTest extends TestCase
     // EDGE CASES
     // ============================================
 
+    /**
+     * 0 characters: core's rule for every search route (the owner's answer 9) is a 400 "Search term
+     * is required" for a blank term (absent, empty or only whitespace). This type-ahead had a rule
+     * of its own until wave 6 (A-62): under 2 characters, blank included, it answered 200 [].
+     */
     #[Test]
     #[\PHPUnit\Framework\Attributes\Group('edge_case')]
-    public function test_search_with_empty_query_returns_empty()
+    public function test_search_with_a_blank_term_is_refused()
     {
-        $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
-            ->getJson('/api/event-plans/search?q=');
+        foreach (['/api/event-plans/search', '/api/event-plans/search?q=', '/api/event-plans/search?q='.urlencode('   ')] as $url) {
+            $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)->getJson($url);
 
-        $response->assertStatus(200);
-        $data = $response->json();
-        $this->assertEmpty($data['result']['event_plans']);
+            $response->assertStatus(400);
+            $this->assertSame('Search term is required', $response->json('result'), $url);
+        }
     }
 
+    /**
+     * 1 and 2 characters: any term that is not blank searches (A-62: a one-character term
+     * answered 200 [] whatever matched). "Test Event" (setUp) has no "z"; the plan below has.
+     */
     #[Test]
     #[\PHPUnit\Framework\Attributes\Group('edge_case')]
-    public function test_search_with_short_query_returns_empty()
+    #[\PHPUnit\Framework\Attributes\DataProvider('shortSearchTerms')]
+    public function test_search_with_a_short_term_finds_what_matches(string $term)
     {
+        EventPlan::create([
+            'record_id' => 'event-plan-zq-01',
+            'partition_id' => $this->partition->record_id,
+            'title' => 'Zq gala',
+            'event_type' => 'party',
+            'status' => 'planning',
+            'start_date' => now()->addDays(30),
+            'is_public' => false,
+            'created_by' => $this->systemUser->record_id,
+        ]);
+
         $response = $this->authenticateAs($this->systemUser, $this->partition->record_id)
-            ->getJson('/api/event-plans/search?q=a');
+            ->getJson('/api/event-plans/search?q='.urlencode($term));
 
         $response->assertStatus(200);
-        $data = $response->json();
-        $this->assertEmpty($data['result']['event_plans']);
+        $this->assertSame(['event-plan-zq-01'], collect($response->json('result.event_plans'))->pluck('record_id')->all());
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function shortSearchTerms(): array
+    {
+        return ['1 character' => ['z'], '2 characters' => ['zQ'], '1 character, padded' => [' Z ']];
     }
 
     #[Test]

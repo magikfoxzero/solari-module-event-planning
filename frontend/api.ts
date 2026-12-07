@@ -87,8 +87,15 @@ export async function deleteEventPlan(id: string): Promise<void> {
   await apiClient.delete(`/event-plans/${id}`);
 }
 
-// Search event plans
+// Search event plans. The route follows core's rule for every search (the owner's answer 9): a
+// blank term (only the whitespace PHP's trim() takes, and a form feed) is a 400 "Search term is
+// required", any other term searches, one character included. Until wave 6 (A-62) it answered []
+// for anything under 2 characters, blank included; a blank type-ahead now finds nothing here
+// without asking.
 export async function searchEventPlans(query: string): Promise<EventPlan[]> {
+  if ([...query].every((c) => ' \t\n\r\u0000\v\f'.includes(c))) {
+    return [];
+  }
   const response = await apiClient.get<ApiResponse<{ event_plans: EventPlan[] }>>('/event-plans/search', {
     params: { q: query },
   });

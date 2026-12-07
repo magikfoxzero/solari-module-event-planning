@@ -431,12 +431,13 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Partition ID is required', 400);
             }
 
-            $search = $this->searchTermFrom($request); // ?q[]=x was a TypeError (500)
+            // core's rule for every search route (the owner's answer 9): not a string or too long
+            // 422, blank 400 "Search term is required", any other term searches. This route had a
+            // rule of its own (A-62, wave 6): under 2 characters, blank included, answered 200 [].
+            // ?q[]=x was a TypeError (500).
+            $search = $this->requiredSearchTermFrom($request);
             if ($search instanceof JsonResponse) {
                 return $search;
-            }
-            if (strlen($search) < 2) {
-                return $this->successResponse(['event_plans' => []]);
             }
 
             $escapedSearch = $this->escapeLikePattern($search);
