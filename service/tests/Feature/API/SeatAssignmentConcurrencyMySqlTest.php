@@ -205,7 +205,7 @@ class SeatAssignmentConcurrencyMySqlTest extends TestCase
 
     private function as()
     {
-        $this->app['auth']->forgetGuards();
+        $this->forgetGuards();
 
         return $this->authenticateAs($this->user, $this->partitionId);
     }

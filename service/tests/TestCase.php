@@ -2,11 +2,14 @@
 
 namespace Tests;
 
+use NewSolari\Core\Testing\ForgetsGuards;
 use NewSolari\Identity\Models\IdentityUser;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 
 abstract class TestCase extends BaseTestCase
 {
+    use ForgetsGuards;
+
     protected function authenticateAs(IdentityUser $user, ?string $partitionId = null)
     {
         $headers = [
