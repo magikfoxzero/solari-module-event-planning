@@ -164,7 +164,13 @@ class EventPlanningController extends BaseController
             $partitionId = $this->getPartitionId($request); // the validated partition, never a raw header
             $user = $this->getAuthenticatedUser($request);
 
-            if (!$partitionId && !$user->isSystemUser()) {
+            // A system user who selected no partition works in her home partition, as core stores
+            // her records (PluginBase::storedPartition(): targetPartition()'s home). The plan was
+            // created with no partition, a NOT NULL column: a 500 (2026-12-12, EVP-17).
+            if (!$partitionId && $user->isSystemUser()) {
+                $partitionId = $user->getPartitionId();
+            }
+            if (!$partitionId) {
                 return $this->errorResponse('Partition ID is required', 400);
             }
             $data = $request->validated();

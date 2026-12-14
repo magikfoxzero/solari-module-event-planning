@@ -79,7 +79,9 @@ class EventPlanNumericDateTest extends TestCase
             foreach (['start_date', 'end_date'] as $field) {
                 $response = $this->as()->putJson("/api/event-plans/{$id}", [$field => $value]);
                 $this->assertSame(422, $response->status(), "PUT {$field} = ".var_export($value, true).': '.$response->getContent());
-                $this->assertStringContainsString('format Y-m-d', (string) $response->json('result'), $response->getContent());
+                // refused by the `date` rule itself, before date_format: a number is no date (core's
+                // StorableDateValidator, REVIEW8-SRC-B, 2026-12-12)
+                $this->assertStringContainsString(str_replace('_', ' ', $field).' field must be a valid date.', (string) $response->json('result'), $response->getContent());
             }
         }
         $plan = EventPlan::find($id);

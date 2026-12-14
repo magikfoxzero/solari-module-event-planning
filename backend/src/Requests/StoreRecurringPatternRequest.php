@@ -6,6 +6,11 @@ use NewSolari\Core\Http\Requests\BaseApiFormRequest;
 
 class StoreRecurringPatternRequest extends BaseApiFormRequest
 {
+    /** The hours an occurrence of a pattern may last (event_template.duration_hours); the generator refuses a stored duration outside them. */
+    public const DURATION_HOURS_MIN = 0.5;
+
+    public const DURATION_HOURS_MAX = 24;
+
     /**
      * The shape of event_template: the keys the pattern expansion reads, with their types
      * (EventInstanceGeneratorService::buildEventInstance()/createEventFromPattern(), and
@@ -24,7 +29,7 @@ class StoreRecurringPatternRequest extends BaseApiFormRequest
         'event_template.description' => 'nullable|string',
         'event_template.start_time' => 'nullable|date_format:H:i',
         'event_template.end_time' => 'nullable|date_format:H:i',
-        'event_template.duration_hours' => 'nullable|numeric|min:0.5|max:24',
+        'event_template.duration_hours' => 'nullable|numeric|min:'.self::DURATION_HOURS_MIN.'|max:'.self::DURATION_HOURS_MAX,
         'event_template.event_type' => 'nullable|string|max:50',
         'event_template.location' => 'nullable|string|max:255',
         // a CSS colour the calendar paints the occurrences with ('#8b5cf6')

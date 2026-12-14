@@ -50,7 +50,6 @@ class SeatPlanLayoutService
     {
         $positions = [];
         $cols = ceil(sqrt($count));
-        $rows = ceil($count / $cols);
         $spacing = 200;
         $startX = 100;
         $startY = 100;
@@ -80,7 +79,6 @@ class SeatPlanLayoutService
     {
         $positions = [];
         $cols = min($count, 5);
-        $rows = ceil($count / $cols);
         $spacing = 180;
         $startX = 150;
         $startY = 200;
@@ -111,7 +109,6 @@ class SeatPlanLayoutService
     {
         $positions = [];
         $cols = 3;
-        $rows = ceil($count / $cols);
         $xSpacing = 250;
         $ySpacing = 150;
         $startX = 100;

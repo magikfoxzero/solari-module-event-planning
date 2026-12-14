@@ -3,10 +3,13 @@
 namespace NewSolari\EventPlanning\Services;
 
 use NewSolari\Core\Support\ArrayShape;
+use NewSolari\Core\Support\DataOrigin;
+use NewSolari\Core\Support\MalformedDataException;
 use NewSolari\Core\Support\WallClock;
 use NewSolari\EventPlanning\Models\EventPlan;
 use NewSolari\EventPlanning\Models\EventPlanNode;
 use NewSolari\EventPlanning\Models\RecurringEventPattern;
+use NewSolari\EventPlanning\Requests\StoreRecurringPatternRequest;
 use NewSolari\Events\Models\Event;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -271,7 +274,8 @@ class EventInstanceGeneratorService
 
     /**
      * When a timed occurrence starting at $start ends: at end_time (the next day when that is
-     * earlier than the start), else after duration_hours, else null (no end time).
+     * earlier than the start), else after duration_hours, else null (no end time). A stored duration
+     * outside the request's range (StoreRecurringPatternRequest::DURATION_HOURS_MIN/MAX) is malformed.
      *
      * @param  array<array-key, mixed>  $template
      */
@@ -290,7 +294,19 @@ class EventInstanceGeneratorService
             ? (float) $duration
             : ArrayShape::numberOrNull($template, 'duration_hours');
 
-        return $hours === null ? null : $start->copy()->addMinutes((int) round($hours * 60));
+        if ($hours === null) {
+            return null;
+        }
+        // the range the request allows: other code wrote anything else, and past it the minutes are no
+        // length at all (3.07e17 hours wrapped to 4096 minutes under an (int); 153722867280912930 hours
+        // ended a minute before the start; '1e400' is infinite), so nothing is generated from it
+        if ($hours < StoreRecurringPatternRequest::DURATION_HOURS_MIN || $hours > StoreRecurringPatternRequest::DURATION_HOURS_MAX) {
+            throw new MalformedDataException(DataOrigin::Internal, 'duration_hours',
+                'a number of hours from '.StoreRecurringPatternRequest::DURATION_HOURS_MIN.' to '.StoreRecurringPatternRequest::DURATION_HOURS_MAX,
+                var_export($duration, true));
+        }
+
+        return $start->copy()->addMinutes(round($hours * 60));
     }
 
     /**
