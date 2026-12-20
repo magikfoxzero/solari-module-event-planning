@@ -85,8 +85,9 @@ class EventInstanceGeneratorExactTest extends TestCase
 
         $events = (new EventInstanceGeneratorService)->generateFromPattern($pattern);
 
-        // the pattern row locked in the transaction, one generate at a time
-        $lock = RecurringEventPattern::query()->whereKey($pattern->getKey())->lockForUpdate()->limit(1)->toSql();
+        // the pattern row locked in the transaction, one generate at a time: lockIfLive()'s read, by the
+        // key without the scopes (a deleted pattern is refused, D8C-R)
+        $lock = $pattern->newQueryWithoutScopes()->whereKey($pattern->getKey())->lockForUpdate()->limit(1)->toSql();
         $this->assertContains($lock, array_column(DB::getQueryLog(), 'query'));
         DB::disableQueryLog();
         $this->assertCount(10, $events);

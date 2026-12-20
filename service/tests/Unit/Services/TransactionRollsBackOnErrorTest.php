@@ -9,6 +9,8 @@ use NewSolari\EventPlanning\Models\EventPlan;
 use NewSolari\EventPlanning\Models\RecurringEventPattern;
 use NewSolari\EventPlanning\Services\EventInstanceGeneratorService;
 use NewSolari\Events\Models\Event;
+use NewSolari\Identity\Models\IdentityPartition;
+use NewSolari\Identity\Models\IdentityUser;
 use Tests\TestCase;
 
 /**
@@ -26,13 +28,22 @@ class TransactionRollsBackOnErrorTest extends TestCase
 
     public function test_an_error_while_generating_events_leaves_no_transaction_open(): void
     {
-        $pattern = new class extends RecurringEventPattern {
-            public function getNextOccurrences(int $limit = 10, ?Carbon $startFrom = null): array
-            {
-                return [Carbon::now()];
-            }
-        };
-        $pattern->setRelation('eventPlan', new EventPlan());
+        // a stored pattern with a date to generate: generate locks the pattern's row first and refuses one
+        // that is not stored (D8C-R), so an unsaved one never reached the transaction's work
+        IdentityPartition::create(['record_id' => 'partition-ep-rollback', 'name' => 'Rollback', 'description' => 't']);
+        $user = IdentityUser::create([
+            'record_id' => 'user-ep-rollback', 'partition_id' => 'partition-ep-rollback', 'username' => 'eprollback',
+            'email' => 'eprollback@example.com', 'password_hash' => 'password', 'is_active' => true,
+        ]);
+        $plan = EventPlan::create([
+            'record_id' => 'ep-rollback', 'partition_id' => 'partition-ep-rollback', 'title' => 'Rollback',
+            'status' => 'planning', 'timezone' => 'UTC', 'created_by' => $user->record_id,
+        ]);
+        $pattern = RecurringEventPattern::create([
+            'record_id' => 'pat-rollback', 'partition_id' => 'partition-ep-rollback', 'event_plan_id' => $plan->record_id,
+            'name' => 'Rollback', 'recurrence_type' => 'daily', 'interval_value' => 1,
+            'start_date' => '2099-01-01', 'event_template' => ['title' => 'Rollback'],
+        ]);
         $service = new class extends EventInstanceGeneratorService {
             protected function createEventFromPattern(RecurringEventPattern $pattern, Carbon $date, EventPlan $eventPlan): Event
             {

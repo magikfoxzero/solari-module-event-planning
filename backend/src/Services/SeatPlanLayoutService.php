@@ -13,7 +13,7 @@ use NewSolari\EventPlanning\Models\SeatTable;
 class SeatPlanLayoutService
 {
     /**
-     * Auto-arrange tables based on layout type.
+     * Auto-arrange tables based on layout type (under its tables' locks: EventPlanningController::autoArrangeTables()).
      */
     public function autoArrangeTables(SeatPlan $seatPlan): void
     {
@@ -417,7 +417,8 @@ class SeatPlanLayoutService
     }
 
     /**
-     * Apply preset positions to all seats on a table (resets custom positions).
+     * Apply preset positions to all seats on a table (resets custom positions). Call it inside a transaction
+     * that holds the table's row lock, with the guests read after it (EventPlanningController::applyPresetPositions()).
      */
     public function applyPresetPositions(SeatTable $table): void
     {
@@ -427,7 +428,9 @@ class SeatPlanLayoutService
         foreach ($table->assignments as $assignment) {
             $preset = $presetMap->get($assignment->seat_number);
             if ($preset) {
-                $assignment->update([
+                // under the guest's row lock, written into the locked row (the caller holds the table's): a guest
+                // removed since the read is not written into (D8C-R, DECISIONS-8C)
+                $assignment->lockIfLive()?->update([
                     'seat_x' => $preset['x'],
                     'seat_y' => $preset['y'],
                     'custom_position' => false,

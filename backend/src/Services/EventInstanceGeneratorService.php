@@ -2,6 +2,7 @@
 
 namespace NewSolari\EventPlanning\Services;
 
+use NewSolari\Core\Entity\RecordGoneException;
 use NewSolari\Core\Support\ArrayShape;
 use NewSolari\Core\Support\DataOrigin;
 use NewSolari\Core\Support\MalformedDataException;
@@ -66,6 +67,8 @@ class EventInstanceGeneratorService
      * @param Carbon|null $startFrom Start date
      * @param bool $addToCanvas Whether to add generated events to the canvas
      * @return list<Event> the events this call created (none for a date that had one)
+     *
+     * @throws RecordGoneException the pattern is deleted (or purged): nothing created or written
      */
     public function generateFromPattern(
         RecurringEventPattern $pattern,
@@ -77,25 +80,28 @@ class EventInstanceGeneratorService
         if ($eventPlan === null) {
             throw new \RuntimeException("Recurring pattern {$pattern->record_id} has no event plan");
         }
-        $occurrences = $pattern->getNextOccurrences($limit, $startFrom);
 
         // DB::transaction() rolls back on any Throwable: the catch (\Exception) + rollBack() it
         // replaces left the transaction open on an \Error
-        return DB::transaction(function () use ($occurrences, $pattern, $eventPlan, $addToCanvas): array {
+        return DB::transaction(function () use ($limit, $startFrom, $pattern, $eventPlan, $addToCanvas): array {
             // one generate at a time per pattern (decided 2026-11-30): the pattern row FOR UPDATE,
             // first in the transaction, so a second call waits here until this one commits, and
             // its read below (its first plain read: its snapshot) sees this one's events. Two
             // calls both read none and both created every date (found 2026-11-30, on MySQL,
-            // RecurringPatternGenerateConcurrencyMySqlTest). SQLite has no row locks (and
-            // serialises its writers).
-            RecurringEventPattern::query()->whereKey($pattern->getKey())->lockForUpdate()->first();
-            $taken = $this->generatedDays($pattern, $eventPlan);
+            // RecurringPatternGenerateConcurrencyMySqlTest). On SQLite lockIfLive() takes the
+            // database's write lock first. A pattern deleted since the caller read it (on its own
+            // or with its plan) is refused and nothing is created or written: its events were
+            // generated and its last_generated_date written into the deleted row (D8C-R,
+            // DECISIONS-8C). The dates and the events are the locked row's.
+            $locked = $pattern->lockIfLive() ?? throw new RecordGoneException('Recurring pattern not found');
+            $occurrences = $locked->getNextOccurrences($limit, $startFrom);
+            $taken = $this->generatedDays($locked, $eventPlan);
             $generatedEvents = [];
             foreach ($occurrences as $occurrence) {
                 if (isset($taken[$occurrence->toDateString()])) {
                     continue; // the pattern has a live event on that date
                 }
-                $event = $this->createEventFromPattern($pattern, $occurrence, $eventPlan);
+                $event = $this->createEventFromPattern($locked, $occurrence, $eventPlan);
                 $generatedEvents[] = $event;
 
                 // Add to canvas if requested
@@ -105,9 +111,11 @@ class EventInstanceGeneratorService
             }
 
             // Update last generated date
-            $pattern->update([
+            $locked->update([
                 'last_generated_date' => Carbon::now(),
             ]);
+            // the caller's instance holds the row as stored, as when this wrote that instance (the route answers it)
+            $pattern->setRawAttributes($locked->getAttributes(), true);
 
             return $generatedEvents;
         });

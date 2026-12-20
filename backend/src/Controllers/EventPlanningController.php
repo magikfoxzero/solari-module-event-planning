@@ -328,7 +328,15 @@ class EventPlanningController extends BaseController
             // validated() is keyed by the rules' attribute names (Validator::validate() is typed `array`)
             $validated = ArrayShape::asObject($validated, DataOrigin::Input);
             $validated['updated_by'] = $user->getRecordId();
-            $eventPlan->update($validated);
+            // under the plan's row lock, written into the locked row: a plan deleted since the read above is
+            // refused and nothing is written (the change went into the deleted row, a 200) (D8C-R,
+            // DECISIONS-8C); the answer carries the row as saved
+            $eventPlan = DB::transaction(function () use ($eventPlan, $validated): EventPlan {
+                $locked = $eventPlan->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Event plan not found', 404));
+                $locked->update($validated);
+
+                return $locked;
+            });
             $eventPlan->load(['budget', 'creator']);
 
             return $this->successResponse(['event_plan' => $eventPlan]);
@@ -865,8 +873,17 @@ class EventPlanningController extends BaseController
                 })
                 ->validate();
 
-            // validated() is keyed by the rules' attribute names (Validator::validate() is typed `array`)
-            $pattern->update(ArrayShape::asObject($validated, DataOrigin::Input));
+            // validated() is keyed by the rules' attribute names (Validator::validate() is typed `array`);
+            // under the pattern's row lock, written into the locked row: a pattern deleted since the read above
+            // (on its own or with its plan) is refused and nothing is written (the change went into the deleted
+            // row, a 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
+            $validated = ArrayShape::asObject($validated, DataOrigin::Input);
+            $pattern = DB::transaction(function () use ($pattern, $validated): RecurringEventPattern {
+                $locked = $pattern->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Recurring pattern not found', 404));
+                $locked->update($validated);
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'pattern' => $pattern,
@@ -1015,6 +1032,9 @@ class EventPlanningController extends BaseController
             $limit = \NewSolari\Core\Support\Pagination::perPage($request, 10, 50, 'limit');
 
             $generatorService = new EventInstanceGeneratorService();
+            // the plan read above, not a reload: a plan deleted since (with its patterns) is the pattern's 404
+            // under the generate's lock, not a 500 for a pattern without a plan (D8C-R, DECISIONS-8C)
+            $pattern->setRelation('eventPlan', $eventPlan);
             $events = $generatorService->generateFromPattern(
                 $pattern,
                 $limit,
@@ -1030,6 +1050,9 @@ class EventPlanningController extends BaseController
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return $this->handleValidationException($e); // was swallowed by catch (\Exception) as a 500
+        } catch (\NewSolari\Core\Entity\RecordGoneException) {
+            // deleted since the read above, found under the generate's lock: nothing generated (D8C-R, DECISIONS-8C)
+            return $this->errorResponse('Recurring pattern not found', 404);
         } catch (HttpExceptionInterface|HttpResponseException|AuthenticationException|AuthorizationException $e) {
             throw $e;
         } catch (\Exception $e) {
@@ -1177,7 +1200,15 @@ class EventPlanningController extends BaseController
                 'is_collapsed' => 'sometimes|boolean',
             ]);
 
-            $node->update($validated);
+            // under the node's row lock, written into the locked row: a node deleted since the read above (on its
+            // own or with its plan) is refused and nothing is written (the change went into the deleted row, a
+            // 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
+            $node = DB::transaction(function () use ($node, $validated): EventPlanNode {
+                $locked = $node->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Node not found', 404));
+                $locked->update($validated);
+
+                return $locked;
+            });
 
             return $this->successResponse(['node' => $node]);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -1464,7 +1495,15 @@ class EventPlanningController extends BaseController
                 'notes' => 'nullable|string',
             ]);
 
-            $connection->update($validated);
+            // under the connection's row lock, written into the locked row: a connection deleted since the read
+            // above (on its own or with its plan) is refused and nothing is written (the change went into the
+            // deleted row, a 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
+            $connection = DB::transaction(function () use ($connection, $validated): EventPlanConnection {
+                $locked = $connection->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Connection not found', 404));
+                $locked->update($validated);
+
+                return $locked;
+            });
 
             return $this->successResponse(['connection' => $connection]);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -1742,7 +1781,16 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Seat plan not found', 404);
             }
 
-            $seatPlan->update($request->validated());
+            // under the seat plan's row lock, written into the locked row: a seat plan deleted since the read above
+            // (on its own or with its plan) is refused and nothing is written (the change went into the deleted
+            // row, a 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
+            $validated = $request->validated();
+            $seatPlan = DB::transaction(function () use ($seatPlan, $validated): SeatPlan {
+                $locked = $seatPlan->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Seat plan not found', 404));
+                $locked->update($validated);
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'seat_plan' => $seatPlan,
@@ -2271,11 +2319,19 @@ class EventPlanningController extends BaseController
                 'seat_y' => 'required|numeric',
             ]);
 
-            $assignment->update([
-                'seat_x' => $validated['seat_x'],
-                'seat_y' => $validated['seat_y'],
-                'custom_position' => true,
-            ]);
+            // under the guest's row lock, written into the locked row: a guest removed since the read above (on
+            // its own, with its table, seat plan or plan) is refused and nothing is written (the position went
+            // into the deleted row, a 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
+            $assignment = DB::transaction(function () use ($assignment, $validated): SeatAssignment {
+                $locked = $assignment->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Assignment not found', 404));
+                $locked->update([
+                    'seat_x' => $validated['seat_x'],
+                    'seat_y' => $validated['seat_y'],
+                    'custom_position' => true,
+                ]);
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'assignment' => $assignment,
@@ -2314,11 +2370,17 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Assignment not found', 404);
             }
 
-            $assignment->update([
-                'seat_x' => null,
-                'seat_y' => null,
-                'custom_position' => false,
-            ]);
+            // under the guest's row lock, as updateSeatPosition() (D8C-R, DECISIONS-8C)
+            $assignment = DB::transaction(function () use ($assignment): SeatAssignment {
+                $locked = $assignment->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Assignment not found', 404));
+                $locked->update([
+                    'seat_x' => null,
+                    'seat_y' => null,
+                    'custom_position' => false,
+                ]);
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'assignment' => $assignment,
@@ -2363,11 +2425,19 @@ class EventPlanningController extends BaseController
                 'y' => 'required|numeric',
             ]);
 
-            $table->setSeatPosition(
-                $request->integer('seat_number'),
-                $request->float('x'),
-                $request->float('y')
-            );
+            // under the table's row lock, merged into the locked row's positions: a table deleted since the read
+            // above (on its own, with its seat plan or plan) is refused and nothing is written (the positions went
+            // into the deleted row, a 200), and a seat's position stored meanwhile is kept, not overwritten by
+            // the earlier read's (D8C-R, DECISIONS-8C)
+            $seatNumber = $request->integer('seat_number');
+            $x = $request->float('x');
+            $y = $request->float('y');
+            $table = DB::transaction(function () use ($table, $seatNumber, $x, $y): SeatTable {
+                $locked = $table->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Table not found', 404));
+                $locked->setSeatPosition($seatNumber, $x, $y);
+
+                return $locked;
+            });
 
             // Reload table with assignments
             $table->load('assignments.person');
@@ -2407,7 +2477,13 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Table not found', 404);
             }
 
-            $table->resetAllSeatPositions();
+            // under the table's row lock, as updateTableSeatPosition() (D8C-R, DECISIONS-8C)
+            $table = DB::transaction(function () use ($table): SeatTable {
+                $locked = $table->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Table not found', 404));
+                $locked->resetAllSeatPositions();
+
+                return $locked;
+            });
 
             // Reload table with assignments
             $table->load('assignments.person');
@@ -2492,11 +2568,20 @@ class EventPlanningController extends BaseController
             }
 
             $layoutService = new SeatPlanLayoutService();
-            $layoutService->applyPresetPositions($table);
+            // under the table's row lock, its guests read after it by the service (each written under its own lock):
+            // a table deleted since the read above (on its own, with its seat plan or plan) is refused and nothing is
+            // written (the guests' positions went into the deleted rows, a 200) (D8C-R, DECISIONS-8C)
+            DB::transaction(function () use ($table, $layoutService): void {
+                $locked = $table->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Table not found', 404));
+                $layoutService->applyPresetPositions($locked);
+            });
 
-            // Refresh to get updated positions
-            $table->refresh();
-            $table->load('assignments.person');
+            // the table as stored, with its guests: one deleted since the commit is its 404, as one deleted before
+            // (DECISIONS-8C case 2; refresh() answered the deleted row)
+            $table = $table->freshIfLive(['assignments.person']);
+            if ($table === null) {
+                return $this->errorResponse('Table not found', 404);
+            }
             $seatPositions = $layoutService->getResolvedSeatPositions($table);
 
             return $this->successResponse([
@@ -2692,7 +2777,13 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Assignment not found', 404);
             }
 
-            $assignment->checkIn();
+            // under the guest's row lock, as updateSeatPosition() (D8C-R, DECISIONS-8C)
+            $assignment = DB::transaction(function () use ($assignment): SeatAssignment {
+                $locked = $assignment->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Assignment not found', 404));
+                $locked->checkIn();
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'assignment' => $assignment,
@@ -2732,7 +2823,13 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Assignment not found', 404);
             }
 
-            $assignment->undoCheckIn();
+            // under the guest's row lock, as updateSeatPosition() (D8C-R, DECISIONS-8C)
+            $assignment = DB::transaction(function () use ($assignment): SeatAssignment {
+                $locked = $assignment->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Assignment not found', 404));
+                $locked->undoCheckIn();
+
+                return $locked;
+            });
 
             return $this->successResponse([
                 'assignment' => $assignment,
@@ -2810,7 +2907,20 @@ class EventPlanningController extends BaseController
             }
 
             $layoutService = new SeatPlanLayoutService();
-            $layoutService->autoArrangeTables($seatPlan);
+            // the tables' rows locked first, as the seat plan's delete takes them (Seating), then the seat plan read
+            // after them: a seat plan deleted since the read above (on its own or with its plan) is refused and
+            // nothing is written (its tables' positions went into the deleted rows, or nothing at all, and a 200),
+            // and the layout is the one it has now (D8C-R, DECISIONS-8C). No row lock on the seat plan itself: the
+            // plan's delete locks seat plans then tables, the seat plan's delete tables then the seat plan, so one
+            // would wait on the other in a cycle. SQLite: the database's write lock first, ahead of those reads.
+            $seatPlan = DB::transaction(function () use ($seatPlan, $layoutService): SeatPlan {
+                \NewSolari\Core\Database\WriteLock::takeFirst($seatPlan);
+                Seating::lockTablesOf($seatPlan->record_id);
+                $live = $seatPlan->freshIfLive() ?? throw new HttpResponseException($this->errorResponse('Seat plan not found', 404));
+                $layoutService->autoArrangeTables($live);
+
+                return $live;
+            });
 
             $seatPlan->load('tables');
 
