@@ -164,7 +164,13 @@ class SeatPlanLayoutExactTest extends TestCase
 
         $this->service->autoAssignGuests($seatPlan, ['Ann'], self::P, false);
 
-        $this->assertSame($lock, DB::getQueryLog()[0]['query']);
+        // on SQLite the transaction's first statement is now the write lock (WriteLock::transaction, SQLITE-SWEEP-PLAN
+        // R8: one more statement there, none on MySQL), and the tables' lock read is the next
+        $log = array_column(DB::getQueryLog(), 'query');
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            $this->assertSame('update "seat_plans" set "record_id" = "record_id" where 0 = 1', array_shift($log));
+        }
+        $this->assertSame($lock, $log[0]);
         $this->assertSame(['Ann'], SeatAssignment::pluck('guest_name')->all());
     }
 

@@ -198,7 +198,7 @@ class SeatPlanLayoutService
         string $partitionId,
         bool $byPerson = true
     ): array {
-        return DB::transaction(function () use ($seatPlan, $guestIds, $partitionId, $byPerson): array {
+        return \NewSolari\Core\Database\WriteLock::transaction($seatPlan, function () use ($seatPlan, $guestIds, $partitionId, $byPerson): array {
             Seating::lockTablesOf($seatPlan->record_id);
 
             return $this->seatGuests($seatPlan, $guestIds, $partitionId, $byPerson);

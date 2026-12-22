@@ -394,7 +394,7 @@ class EventPlanningController extends BaseController
             }
 
             $deletedBy = $user->getRecordId();
-            $deletedEvents = DB::transaction(function () use ($eventPlan, $deletedBy): int {
+            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($eventPlan, function () use ($eventPlan, $deletedBy): int {
                 // its seating goes with it ($cascadeOnDelete: seat plans, their tables, their
                 // guests): its tables are locked first (Seating), so a guest seated meanwhile is
                 // either taken with them or refused, never left at a deleted table. Locking reads
@@ -930,7 +930,7 @@ class EventPlanningController extends BaseController
 
             $deletedBy = $this->getAuthenticatedUser($request)->getRecordId();
             // one transaction: the pattern does not go without its future events, nor they without it
-            $deletedEvents = DB::transaction(function () use ($pattern, $deletedBy): int {
+            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($pattern, function () use ($pattern, $deletedBy): int {
                 $deleted = (new EventInstanceGeneratorService())->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
                 $pattern->delete();
 
@@ -1381,7 +1381,7 @@ class EventPlanningController extends BaseController
 
             // DB::transaction() rolls back on any Throwable: the catch (\Exception) + rollBack() it
             // replaces left the transaction open on an \Error
-            DB::transaction(function () use ($positions, $eventPlanId): void {
+            \NewSolari\Core\Database\WriteLock::transaction(EventPlanNode::class, function () use ($positions, $eventPlanId): void {
                 foreach ($positions as $position) {
                     EventPlanNode::where('event_plan_id', $eventPlanId)
                         ->where('record_id', ArrayShape::string($position, 'node_id', DataOrigin::Input))
@@ -1830,7 +1830,7 @@ class EventPlanningController extends BaseController
             }
 
             // with its tables and their guests ($cascadeOnDelete), its tables locked first (Seating)
-            DB::transaction(function () use ($seatPlan): void {
+            \NewSolari\Core\Database\WriteLock::transaction($seatPlan, function () use ($seatPlan): void {
                 Seating::lockTablesOf($seatPlan->record_id);
                 $seatPlan->delete();
             });
@@ -1949,7 +1949,7 @@ class EventPlanningController extends BaseController
             // a guest at seat 6 of a table cut to 5 seats). The table is locked (Seating) so no
             // guest is seated past the new capacity meanwhile.
             $data = SeatTable::withDefaults($request->validated(), $table->table_type);
-            $updated = DB::transaction(function () use ($table, $planId, $data): SeatTable|string|null {
+            $updated = \NewSolari\Core\Database\WriteLock::transaction($table, function () use ($table, $planId, $data): SeatTable|string|null {
                 $locked = Seating::lockTables($planId, [$table->record_id])[$table->record_id] ?? null;
                 if ($locked === null) {
                     return null;
@@ -2008,7 +2008,7 @@ class EventPlanningController extends BaseController
 
             // with its guests ($cascadeOnDelete), the table locked first (Seating): a guest seated
             // meanwhile is taken with it, or refused once it is gone
-            $deleted = DB::transaction(function () use ($table, $planId): bool {
+            $deleted = \NewSolari\Core\Database\WriteLock::transaction($table, function () use ($table, $planId): bool {
                 $locked = Seating::lockTables($planId, [$table->record_id])[$table->record_id] ?? null;
 
                 return $locked !== null && $locked->delete();
@@ -2061,7 +2061,7 @@ class EventPlanningController extends BaseController
             $positions = ArrayShape::objectList($validated, 'positions', DataOrigin::Input);
 
             // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
-            DB::transaction(function () use ($positions, $eventPlan, $planId): void {
+            \NewSolari\Core\Database\WriteLock::transaction(SeatTable::class, function () use ($positions, $eventPlan, $planId): void {
                 foreach ($positions as $position) {
                     $updateData = [
                         'x' => $position['x'],
@@ -2127,7 +2127,7 @@ class EventPlanningController extends BaseController
 
             // the seat's checks and the insert under the table's lock (Seating): a free seat inside
             // the capacity, a removed guest's row moved out of its way
-            $assignment = DB::transaction(function () use ($planId, $tableId, $seatNumber, $seatPlan, $data): SeatAssignment|string {
+            $assignment = \NewSolari\Core\Database\WriteLock::transaction(SeatAssignment::class, function () use ($planId, $tableId, $seatNumber, $seatPlan, $data): SeatAssignment|string {
                 $table = Seating::lockTables($planId, [$tableId])[$tableId] ?? null;
                 if ($table === null) {
                     return 'Table not found';
@@ -2207,7 +2207,7 @@ class EventPlanningController extends BaseController
             // and never against the capacity: a seat past it, or another table's taken seat, a
             // 500), under the locks of both tables (Seating); the guest is read again under them,
             // so a guest removed or moved meanwhile is judged as it is now.
-            $updated = DB::transaction(function () use ($eventPlan, $planId, $assignment, $assignmentId, $tableSent, $seatSent, $data): SeatAssignment|string {
+            $updated = \NewSolari\Core\Database\WriteLock::transaction($assignment, function () use ($eventPlan, $planId, $assignment, $assignmentId, $tableSent, $seatSent, $data): SeatAssignment|string {
                 $locked = Seating::lockTables($planId, array_filter([$assignment->seat_table_id, $tableSent]));
                 $current = $this->seatAssignmentsOf($eventPlan, $planId)->where('record_id', $assignmentId)->lockForUpdate()->first();
                 if ($current === null) {
@@ -2636,7 +2636,7 @@ class EventPlanningController extends BaseController
             $assignments = ArrayShape::objectList($validated, 'assignments', DataOrigin::Input);
 
             // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
-            [$created, $errors] = DB::transaction(function () use ($assignments, $seatPlan): array {
+            [$created, $errors] = \NewSolari\Core\Database\WriteLock::transaction(SeatAssignment::class, function () use ($assignments, $seatPlan): array {
                 $created = [];
                 $errors = [];
                 // every table the request names, locked first, in one go (Seating)

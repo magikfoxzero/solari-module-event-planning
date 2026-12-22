@@ -204,7 +204,8 @@ class EventPlanSeatLoadsAnswersTest extends TestCase
             if ($cascadeRead === null && $tableRead && str_contains($s['sql'], ' limit ')) {
                 $cascadeRead = $i;
             }
-            if ($firstWrite === null && preg_match('/^(update|delete|insert) /', $s['sql'])) {
+            // not the write lock SQLite's WriteLock::transaction takes first (a no-op UPDATE ... where 0 = 1; R8)
+            if ($firstWrite === null && preg_match('/^(update|delete|insert) /', $s['sql']) && ! str_contains($s['sql'], 'where 0 = 1')) {
                 $firstWrite = $i;
             }
         }

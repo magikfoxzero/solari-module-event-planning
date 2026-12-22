@@ -398,7 +398,7 @@ class EventInstanceGeneratorService
         }
 
         // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
-        return DB::transaction(function () use ($query, $deletedBy, $from, $zone): int {
+        return \NewSolari\Core\Database\WriteLock::transaction(EventPlanNode::class, function () use ($query, $deletedBy, $from, $zone): int {
             $deletedCount = 0;
 
             foreach ($query->get() as $event) {

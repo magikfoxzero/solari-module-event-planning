@@ -2,13 +2,7 @@
 
 namespace Tests\Feature\API;
 
-use Illuminate\Database\Events\QueryExecuted;
-use Illuminate\Database\QueryException;
-use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Log\Events\MessageLogged;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Event;
-use Illuminate\Support\Facades\Schema;
+use NewSolari\Core\Testing\SqliteWriteWindow;
 use NewSolari\EventPlanning\Models\EventPlan;
 use NewSolari\EventPlanning\Models\SeatPlan;
 use NewSolari\EventPlanning\Models\SeatTable;
@@ -16,6 +10,7 @@ use NewSolari\Identity\Models\Group;
 use NewSolari\Identity\Models\IdentityPartition;
 use NewSolari\Identity\Models\IdentityUser;
 use NewSolari\Identity\Models\Permission;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -31,16 +26,13 @@ use Tests\TestCase;
  * table's write failed at once ("database is locked", SQLITE_BUSY_SNAPSHOT; busy_timeout does not wait for it): a
  * 500. (Before D8C-R the arrangement had no transaction: each table's write committed on its own.) The template is
  * folders' FolderRenameTakesTheWriteLockFirstTest. It runs in both suites, on a SQLite file of its own (the
- * module's migrations), through the real route.
+ * module's migrations), through the real route. Core's SqliteWriteWindow opens the file database, the second
+ * connection and the window.
  */
+#[RequiresPhpExtension('pdo_sqlite')]
 class EventPlanAutoArrangeTakesTheWriteLockFirstTest extends TestCase
 {
-    private string $file = '';
-
-    private string $defaultConnection = '';
-
-    /** What the other connection's write in the window met. */
-    private ?string $other = null;
+    use SqliteWriteWindow;
 
     private IdentityUser $owner;
 
@@ -55,23 +47,7 @@ class EventPlanAutoArrangeTakesTheWriteLockFirstTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->defaultConnection = DB::getDefaultConnection();
-        $this->file = storage_path('framework/d8crc_ep_writelock_'.getmypid().'.sqlite');
-        $this->removeFiles();
-        touch($this->file);
-        // webos/config/database.php's SQLite settings (see the template): a rollback journal, Laravel's default
-        // here, holds the other connection's commit back, and the window does not open
-        $base = config('database.connections.sqlite');
-        $base = array_merge(is_array($base) ? $base : [], [
-            'database' => $this->file, 'url' => null, 'busy_timeout' => 5000, 'journal_mode' => 'wal',
-            'synchronous' => 'normal', 'transaction_mode' => 'DEFERRED',
-        ]);
-        config(['database.connections.ep_a' => $base, 'database.connections.ep_b' => array_merge($base, ['busy_timeout' => 100])]);
-        DB::setDefaultConnection('ep_a');
-        $this->artisan('migrate', ['--database' => 'ep_a', '--force' => true])->assertSuccessful();
-        Schema::connection('ep_a')->create('ep_other', function (Blueprint $t) {
-            $t->string('id')->primary();
-        });
+        $this->openSqliteWindow('ep');
 
         $this->partition = IdentityPartition::create(['record_id' => 'partition-eplock-01', 'name' => 'Lock', 'is_active' => true]);
         $group = Group::create(['record_id' => 'group-eplock-01', 'name' => 'Planners', 'partition_id' => $this->partition->record_id, 'is_active' => true]);
@@ -97,63 +73,26 @@ class EventPlanAutoArrangeTakesTheWriteLockFirstTest extends TestCase
             'table_type' => 'round', 'capacity' => 10, 'x' => 7, 'y' => 7])->record_id;
     }
 
-    protected function tearDown(): void
-    {
-        DB::setDefaultConnection($this->defaultConnection);
-        DB::purge('ep_a');
-        DB::purge('ep_b');
-        $this->removeFiles();
-        parent::tearDown();
-    }
-
     #[Test]
     public function test_no_other_connection_commits_between_the_tables_read_and_the_arrangements_write_and_it_is_stored(): void
     {
         // right after the tables' read (Seating::lockTablesOf()), inside the arrangement's transaction
-        DB::listen(function (QueryExecuted $query): void {
-            if ($this->other !== null || $query->connectionName !== 'ep_a'
-                || ! str_starts_with($query->sql, 'select * from "seat_tables" where "seat_plan_id" = ?')
-                || DB::connection('ep_a')->transactionLevel() < 1) {
-                return;
-            }
-            try {
-                DB::connection('ep_b')->table('ep_other')->insert(['id' => 'x']); // another request's write
-                $this->other = 'committed';
-            } catch (QueryException $e) {
-                $this->other = str_contains($e->getMessage(), 'database is locked') ? 'waits for the lock' : $e->getMessage();
-            }
-        });
-        $failed = null; // what the route logged when it failed (its 500)
-        Event::listen(MessageLogged::class, function (MessageLogged $log) use (&$failed): void {
-            $error = $log->context['error'] ?? null;
-            if ($log->message === 'Failed to auto-arrange tables' && is_string($error)) {
-                $failed = str_contains($error, 'database is locked') ? 'database is locked' : $error;
-            }
-        });
+        $this->commitFromAnotherConnectionAfter('select * from "seat_tables" where "seat_plan_id" = ?');
 
         $response = $this->authenticateAs($this->owner, $this->partition->record_id)
             ->postJson("/api/event-plans/{$this->plan}/seat-plans/{$this->seatPlan}/auto-arrange");
 
-        $other = DB::connection('ep_b');
-        $other->table('ep_other')->insert(['id' => 'after']); // the lock ends with the transaction
+        $other = $this->otherSqliteConnection();
+        $afterTheLock = $this->otherConnectionWritesAfter(); // the lock ends with the transaction
         $table = $other->table('seat_tables')->where('record_id', $this->table)->first(['x', 'y']);
         $journal = $other->selectOne('pragma journal_mode');
         $this->assertSame(
             [200, null, true, 'waits for the lock', ['after'], 'wal'],
             [
-                $response->getStatusCode(), $failed, is_object($table) && [(float) $table->x, (float) $table->y] !== [7.0, 7.0], $this->other,
-                $other->table('ep_other')->orderBy('id')->pluck('id')->all(),
+                $response->getStatusCode(), $this->loggedError('Failed to auto-arrange tables'), is_object($table) && [(float) $table->x, (float) $table->y] !== [7.0, 7.0], $this->otherConnectionsWrite(),
+                $afterTheLock,
                 is_object($journal) ? ($journal->journal_mode ?? null) : null,
             ],
         );
-    }
-
-    private function removeFiles(): void
-    {
-        foreach (['', '-wal', '-shm', '-journal'] as $suffix) {
-            if ($this->file !== '' && is_file($this->file.$suffix)) {
-                unlink($this->file.$suffix);
-            }
-        }
     }
 }

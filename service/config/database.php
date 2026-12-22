@@ -15,12 +15,11 @@ return [
             'prefix' => '',
             'strict' => true,
         ],
-        'sqlite' => [
-            'driver' => 'sqlite',
-            'foreign_key_constraints' => true,
-            'database' => env('DB_DATABASE', database_path('database.sqlite')),
-            'prefix' => '',
-        ],
+        'sqlite' => \NewSolari\Core\Database\SqliteSettings::connection(
+            database: env('DB_DATABASE', database_path('database.sqlite')),
+            url: null,
+            foreignKeys: true,
+        ),
     ],
     'migrations' => [
         'table' => 'migrations',
