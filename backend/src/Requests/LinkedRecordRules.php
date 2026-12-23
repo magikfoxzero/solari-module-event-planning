@@ -32,12 +32,15 @@ final class LinkedRecordRules
         return ReadableRecord::table('people', $user, $partitionId, ['person', 'people']);
     }
 
-    /** /api/files/upload stores a file in the uploader's home partition, owned by uploaded_by. */
+    /**
+     * A file of the plan's partition (where /api/files/upload stores one uploaded while working
+     * there: FilesPlugin::newFilePartition()), owned by uploaded_by. Until 2026-12-22 a system user
+     * could link a file of their home partition to another partition's plan.
+     */
     public static function file(mixed $user, ?string $partitionId): ReadableRecord
     {
         return ReadableRecord::table('files', $user, $partitionId, ['file', 'files'])
-            ->ownedBy('uploaded_by', 'created_by')
-            ->alsoInHomePartition();
+            ->ownedBy('uploaded_by', 'created_by');
     }
 
     /** The authenticated user of a request (set by the authentication middleware). */
