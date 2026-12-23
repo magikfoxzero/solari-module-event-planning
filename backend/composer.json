@@ -4,7 +4,7 @@
     "type": "library",
     "license": "proprietary",
     "require": {
-        "php": "^8.2",
+        "php": "^8.5",
         "newsolari/core": "^1.0 || @dev",
         "newsolari/identity": "^1.0 || @dev",
         "newsolari/budgets": "^1.0 || @dev",
