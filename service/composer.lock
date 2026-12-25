@@ -2719,12 +2719,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-ai-service.git",
-                "reference": "b02db998fba5d632cd0cacba364eb2a234484251"
+                "reference": "285755a44ea8b349dae955e5bb78e1cc294ce538"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-ai-service/zipball/b02db998fba5d632cd0cacba364eb2a234484251",
-                "reference": "b02db998fba5d632cd0cacba364eb2a234484251",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-ai-service/zipball/285755a44ea8b349dae955e5bb78e1cc294ce538",
+                "reference": "285755a44ea8b349dae955e5bb78e1cc294ce538",
                 "shasum": ""
             },
             "require": {
@@ -2766,12 +2766,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-budgets.git",
-                "reference": "61fb4ed54f5297b18c5f259e6a3ca1dfb6e95566"
+                "reference": "36bae597a281eb3ca7ef0fec537190c208423d32"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-budgets/zipball/61fb4ed54f5297b18c5f259e6a3ca1dfb6e95566",
-                "reference": "61fb4ed54f5297b18c5f259e6a3ca1dfb6e95566",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-budgets/zipball/36bae597a281eb3ca7ef0fec537190c208423d32",
+                "reference": "36bae597a281eb3ca7ef0fec537190c208423d32",
                 "shasum": ""
             },
             "require": {
@@ -2909,12 +2909,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-events.git",
-                "reference": "d9e1f10f8dc2fd5a59d6e5247c6832135826ac55"
+                "reference": "162ba29a8965221ede2155343ddf02c881511f83"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-events/zipball/d9e1f10f8dc2fd5a59d6e5247c6832135826ac55",
-                "reference": "d9e1f10f8dc2fd5a59d6e5247c6832135826ac55",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-events/zipball/162ba29a8965221ede2155343ddf02c881511f83",
+                "reference": "162ba29a8965221ede2155343ddf02c881511f83",
                 "shasum": ""
             },
             "require": {
@@ -2956,12 +2956,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-files.git",
-                "reference": "36fffd8b404f1eeb43793c49dd2bfad312a3aeb9"
+                "reference": "7196643f928beeb865ece6676db8639d67859753"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-files/zipball/36fffd8b404f1eeb43793c49dd2bfad312a3aeb9",
-                "reference": "36fffd8b404f1eeb43793c49dd2bfad312a3aeb9",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-files/zipball/7196643f928beeb865ece6676db8639d67859753",
+                "reference": "7196643f928beeb865ece6676db8639d67859753",
                 "shasum": ""
             },
             "require": {
@@ -3004,12 +3004,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-identity.git",
-                "reference": "5c41aabbdbb6137fe6a9f5878800e432ca836178"
+                "reference": "4eb6cef048b6aabdd4b33cb7816cc5f63b0f3fd9"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-identity/zipball/5c41aabbdbb6137fe6a9f5878800e432ca836178",
-                "reference": "5c41aabbdbb6137fe6a9f5878800e432ca836178",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-identity/zipball/4eb6cef048b6aabdd4b33cb7816cc5f63b0f3fd9",
+                "reference": "4eb6cef048b6aabdd4b33cb7816cc5f63b0f3fd9",
                 "shasum": ""
             },
             "require": {
@@ -3048,12 +3048,12 @@
             "source": {
                 "type": "git",
                 "url": "git@github.com:magikfoxzero/solari-module-people.git",
-                "reference": "ee323fc1661102147b486772ed9354dfef575db2"
+                "reference": "53e3a66b054564b8d97ca1c37efba61c6316eef8"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/magikfoxzero/solari-module-people/zipball/ee323fc1661102147b486772ed9354dfef575db2",
-                "reference": "ee323fc1661102147b486772ed9354dfef575db2",
+                "url": "https://api.github.com/repos/magikfoxzero/solari-module-people/zipball/53e3a66b054564b8d97ca1c37efba61c6316eef8",
+                "reference": "53e3a66b054564b8d97ca1c37efba61c6316eef8",
                 "shasum": ""
             },
             "require": {
