@@ -59,7 +59,9 @@ Route::middleware(['auth.api', 'module.enabled:event-planning', 'partition.app:e
             Route::post('/{id}/recurring-patterns', [EventPlanningController::class, 'storeRecurringPattern']);
             Route::put('/{id}/recurring-patterns/{patternId}', [EventPlanningController::class, 'updateRecurringPattern']);
             Route::delete('/{id}/recurring-patterns/{patternId}', [EventPlanningController::class, 'destroyRecurringPattern']);
-            Route::post('/{id}/recurring-patterns/{patternId}/generate', [EventPlanningController::class, 'generateFromPattern']);
+            // it creates events: the gates of POST api/events too (its test compares them)
+            Route::post('/{id}/recurring-patterns/{patternId}/generate', [EventPlanningController::class, 'generateFromPattern'])
+                ->middleware(['module.enabled:events', 'partition.app:events-mini-app', 'permission:events.create']);
             // Seat plan operations
             Route::post('/{id}/seat-plans', [EventPlanningController::class, 'storeSeatPlan']);
             Route::put('/{id}/seat-plans/{planId}', [EventPlanningController::class, 'updateSeatPlan']);

@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -82,6 +83,31 @@ class EventPlanNodeLinkedRecordTest extends TestCase
             $this->assertNull($node->resolveEntity(), $case);
             $this->assertNull($node->getResolvedEntityAttribute(), $case);
             $this->assertSame($label, $node->getDisplayLabelAttribute(), $case);
+        }
+    }
+
+    /** R19: the record is also asked for inside a write's transaction, which a deadlock has rolled back. */
+    #[Test]
+    public function test_a_deadlock_on_the_record_is_told_and_another_failure_is_an_unknown_record(): void
+    {
+        $node = $this->node('person', 'person-ep-node-rec');
+        $failure = 'no such column';
+        DB::connection()->beforeExecuting(static function (string $query) use (&$failure): void {
+            if ($failure !== '' && str_contains($query, 'people')) {
+                throw new QueryException('test', $query, [], new \RuntimeException($failure));
+            }
+        });
+
+        $this->assertNull($node->resolveEntity());
+
+        $failure = 'Deadlock found when trying to get lock; try restarting transaction';
+        try {
+            $node->resolveEntity();
+            $this->fail('the deadlock was swallowed');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('Deadlock', $e->getMessage());
+        } finally {
+            $failure = '';
         }
     }
 

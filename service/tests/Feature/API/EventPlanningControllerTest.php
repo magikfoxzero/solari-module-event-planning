@@ -1226,14 +1226,13 @@ class EventPlanningControllerTest extends TestCase
 
     /**
      * A regular user may link their own, public or shared records, not a colleague's private
-     * one (canLinkEntity is private; called directly so the rule itself is pinned).
+     * one (LinkedRecords::canLink(), called directly so the rule itself is pinned).
      */
     #[Test]
     public function test_link_rule_for_a_regular_user_owner_public_shared_private()
     {
-        $check = new \ReflectionMethod(\NewSolari\EventPlanning\Controllers\EventPlanningController::class, 'canLinkEntity');
-        $controller = app(\NewSolari\EventPlanning\Controllers\EventPlanningController::class);
         $user = $this->regularUser->fresh();
+        $records = new \NewSolari\EventPlanning\Support\LinkedRecords($user);
         $p = $this->partition->record_id;
 
         $this->createPerson('person-private-other');                  // created by the system user
@@ -1247,9 +1246,9 @@ class EventPlanningControllerTest extends TestCase
             'partition_id' => $p, 'created_by' => $this->systemUser->record_id, 'deleted' => 0,
         ]);
 
-        $this->assertTrue($check->invoke($controller, 'person', 'person-own', $p, $user), 'own');
-        $this->assertTrue($check->invoke($controller, 'person', 'person-shared', $p, $user), 'shared');
-        $this->assertFalse($check->invoke($controller, 'person', 'person-private-other', $p, $user), 'private, not shared');
+        $this->assertTrue($records->canLink('person', 'person-own', $p), 'own');
+        $this->assertTrue($records->canLink('person', 'person-shared', $p), 'shared');
+        $this->assertFalse($records->canLink('person', 'person-private-other', $p), 'private, not shared');
     }
 
     /**

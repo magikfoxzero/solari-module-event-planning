@@ -2,6 +2,8 @@
 
 namespace NewSolari\EventPlanning\Services;
 
+use NewSolari\Core\Contracts\IdentityUserContract;
+use NewSolari\Core\Deletion\RecentlyDeleted;
 use NewSolari\Core\Entity\RecordGoneException;
 use NewSolari\Core\Support\ArrayShape;
 use NewSolari\Core\Support\DataOrigin;
@@ -347,7 +349,15 @@ class EventInstanceGeneratorService
     }
 
     /**
-     * Delete the events generated from a pattern (and their canvas nodes); returns how many.
+     * Delete the events generated from a pattern that $user may delete (and their canvas nodes); returns
+     * how many.
+     *
+     * May delete: as the events module has it (its DELETE route's permission, on an app that is open to
+     * them, and the event's own access rule), asked of the event's locked row. The others stay as they
+     * are, and are not told of: whoever may change a plan need not be able to read its events, and they
+     * were deleted with it and then named to the caller in Recently deleted (2026-12-25). They keep
+     * source_pattern_id, as the events that have started always did: the pattern is deleted softly, so its
+     * row is still there, and a pattern that is restored does not generate them a second time.
      *
      * By events.source_pattern_id, which createEventFromPattern() sets. It looked them up by that
      * column before it existed (the value was never stored), so it never found any.
@@ -371,13 +381,13 @@ class EventInstanceGeneratorService
      *
      * Deleted as the events module deletes an event (MiniAppBase::deleteDataItem():
      * deleteWithValidation(), a soft delete whose deleting hooks also soft-delete its
-     * relationships and shares, and whose cascade its participants), which records $deletedBy as
+     * relationships and shares, and whose cascade its participants), which records $user as
      * deleted_by (Event's $fillable lists it; until 2026-11-29 it did not, and this set it by
      * forceFill()).
      *
      * @throws \RuntimeException when $from is given and the pattern has no event plan (no timezone)
      */
-    public function deleteGeneratedEvents(RecurringEventPattern $pattern, ?Carbon $from = null, ?string $deletedBy = null): int
+    public function deleteGeneratedEvents(RecurringEventPattern $pattern, ?Carbon $from, IdentityUserContract $user): int
     {
         $query = Event::query()
             ->where('source_plugin', self::SOURCE_PLUGIN)
@@ -398,28 +408,37 @@ class EventInstanceGeneratorService
         }
 
         // DB::transaction() rolls back on any Throwable (an \Error left the manual one open)
-        return \NewSolari\Core\Database\WriteLock::transaction(EventPlanNode::class, function () use ($query, $deletedBy, $from, $zone): int {
+        return \NewSolari\Core\Database\WriteLock::transaction(EventPlanNode::class, function () use ($query, $pattern, $user, $from, $zone): int {
             $deletedCount = 0;
+            $events = RecentlyDeleted::types()['events'];
 
-            foreach ($query->get() as $event) {
+            foreach ($query->get() as $found) {
+                $event = $found->lockIfLive();
+                if ($event === null || ! RecentlyDeleted::opensTo($events, $user, $event->partition_id)
+                    || ! $events->plugin->checkDataAccess($event, $user, 'delete')) {
+                    continue; // gone meanwhile, or not theirs to delete
+                }
                 // an all-day event (start_time null) starts at midnight
                 $start = $event->start_date->format('Y-m-d').' '.($event->start_time ?? '00:00:00');
                 if ($from !== null && WallClock::instant($start, $zone) < $from) {
                     continue; // it has started
                 }
-                // Remove from canvas first (a hard delete: the connections' foreign keys cascade)
-                EventPlanNode::where('entity_type', 'event')
+                // Off this plan's canvas first (a hard delete: the connections' foreign keys cascade). On
+                // another plan the node stays, as that of a deleted record, with what is written there: it
+                // is that plan's, and a restored event is shown there again (all plans', until 2026-12-25)
+                EventPlanNode::where('event_plan_id', $pattern->event_plan_id)
+                    ->where('entity_type', 'event')
                     ->where('entity_id', $event->record_id)
                     ->delete();
 
                 // Delete the event, and its participants (its guests) with it: the events
-                // package's Event cascades its soft delete to them with $deletedBy as deleted_by
+                // package's Event cascades its soft delete to them with the same deleted_by
                 // (Event::$cascadeOnDelete, FIXUP-2's EVT-06, 2026-12-02). They stayed live under
                 // the deleted event until 2026-12-02 (EVENTPLAN); the raw update of
                 // event_participants made here then matched no row after the cascade and was
                 // removed (FIXUP-4), with the deleted_at it set, which core's soft delete does
                 // not use (deleted and deleted_by say it).
-                $event->deleteWithValidation($deletedBy);
+                $event->deleteWithValidation($user->getRecordId());
                 $deletedCount++;
             }
 

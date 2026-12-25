@@ -5,7 +5,6 @@ namespace NewSolari\EventPlanning\Controllers;
 use NewSolari\Core\Http\BaseController;
 use NewSolari\Core\Http\Traits\RelationshipControllerTrait;
 use NewSolari\Core\Contracts\IdentityUserContract;
-use NewSolari\Core\Security\RecordAccess;
 use NewSolari\Core\Support\ArrayShape;
 use NewSolari\Core\Support\DataOrigin;
 use NewSolari\Core\Support\MalformedDataException;
@@ -34,6 +33,7 @@ use NewSolari\EventPlanning\Services\CalendarService;
 use NewSolari\EventPlanning\Services\EventInstanceGeneratorService;
 use NewSolari\EventPlanning\Services\SeatPlanLayoutService;
 use NewSolari\EventPlanning\Services\Seating;
+use NewSolari\EventPlanning\Support\LinkedRecords;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -361,8 +361,8 @@ class EventPlanningController extends BaseController
      * The rule of destroyRecurringPattern(): the plan's delete cascades to its patterns
      * ($cascadeOnDelete), but that cascade is a soft delete of the pattern rows only, so every
      * event the patterns had generated stayed on the calendar for good. Each pattern's events
-     * that have not started, in the plan's timezone, go with the plan now; the ones that have
-     * started (attendance, history) stay. One transaction: the plan does not go without them,
+     * that have not started, in the plan's timezone, go with the plan now, as far as the caller
+     * may delete them; the ones that have started (attendance, history) stay. One transaction: the plan does not go without them,
      * nor they without it.
      */
     public function destroy(Request $request, string $id): JsonResponse
@@ -393,8 +393,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Event plan not found', 404);
             }
 
-            $deletedBy = $user->getRecordId();
-            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($eventPlan, function () use ($eventPlan, $deletedBy): int {
+            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($eventPlan, function () use ($eventPlan, $user): int {
                 // its seating goes with it ($cascadeOnDelete: seat plans, their tables, their
                 // guests): its tables are locked first (Seating), so a guest seated meanwhile is
                 // either taken with them or refused, never left at a deleted table. Locking reads
@@ -407,7 +406,7 @@ class EventPlanningController extends BaseController
                 foreach ($eventPlan->recurringPatterns()->get() as $pattern) {
                     // this plan's timezone (EventPlan::timezoneName()), not a reload per pattern
                     $pattern->setRelation('eventPlan', $eventPlan);
-                    $deleted += $generator->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
+                    $deleted += $generator->deleteGeneratedEvents($pattern, Carbon::now(), $user);
                 }
                 $eventPlan->delete(); // and, by its cascade, the patterns and the seating
 
@@ -910,7 +909,10 @@ class EventPlanningController extends BaseController
      * 2026-11-29). Until then only the pattern was deleted and nothing ever deleted its generated
      * events, so they stayed on the calendar for good. Who may delete the pattern (the route's
      * event-planning.update permission and RequireEventPlanWriteAccess, then the plan lookup
-     * here) is who removes its events: a refused request reaches none of this.
+     * here) removes with it those of its events they may delete themselves (2026-12-25): a member
+     * with a write share deleted the planner's private events, unread, and Recently deleted then
+     * listed them to her. The others stay their owner's, on the calendar and theirs to delete; the
+     * answer does not say that there are any.
      */
     public function destroyRecurringPattern(Request $request, string $id, string $patternId): JsonResponse
     {
@@ -928,10 +930,10 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Recurring pattern not found', 404);
             }
 
-            $deletedBy = $this->getAuthenticatedUser($request)->getRecordId();
+            $user = $this->getAuthenticatedUser($request);
             // one transaction: the pattern does not go without its future events, nor they without it
-            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($pattern, function () use ($pattern, $deletedBy): int {
-                $deleted = (new EventInstanceGeneratorService())->deleteGeneratedEvents($pattern, Carbon::now(), $deletedBy);
+            $deletedEvents = \NewSolari\Core\Database\WriteLock::transaction($pattern, function () use ($pattern, $user): int {
+                $deleted = (new EventInstanceGeneratorService())->deleteGeneratedEvents($pattern, Carbon::now(), $user);
                 $pattern->delete();
 
                 return $deleted;
@@ -1122,7 +1124,7 @@ class EventPlanningController extends BaseController
 
             // The linked record must exist in the plan's partition and be readable by the caller;
             // a node for a random id or another tenant's record was accepted (201).
-            if (! $this->canLinkEntity($entityType, $entityId, $eventPlan->partition_id, $this->getAuthenticatedUser($request))) {
+            if (! (new LinkedRecords($this->getAuthenticatedUser($request)))->canLink($entityType, $entityId, $eventPlan->partition_id)) {
                 return $this->errorResponse('Entity not found', 404);
             }
 
@@ -1203,9 +1205,9 @@ class EventPlanningController extends BaseController
             // under the node's row lock, written into the locked row: a node deleted since the read above (on its
             // own or with its plan) is refused and nothing is written (the change went into the deleted row, a
             // 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
-            $node = DB::transaction(function () use ($node, $validated): EventPlanNode {
+            $node = DB::transaction(function () use ($request, $node, $validated): EventPlanNode {
                 $locked = $node->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Node not found', 404));
-                $locked->update($validated);
+                $locked->update($this->writableOrRefuse($request, $locked, $validated));
 
                 return $locked;
             });
@@ -1244,15 +1246,16 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Node not found', 404);
             }
 
-            // Delete associated connections
-            EventPlanConnection::where('event_plan_id', $eventPlanId)
-                ->where(function ($q) use ($nodeId) {
-                    $q->where('from_node_id', $nodeId)
-                      ->orWhere('to_node_id', $nodeId);
-                })
-                ->delete();
-
-            $node->delete();
+            // Its connections go with it: locked first, so that the text the caller is asked for is the
+            // text that goes
+            \NewSolari\Core\Database\WriteLock::transaction(EventPlanNode::class, function () use ($request, $eventPlan, $node, $nodeId): void {
+                $connections = EventPlanConnection::where('event_plan_id', $eventPlan->record_id)
+                    ->where(fn ($q) => $q->where('from_node_id', $nodeId)->orWhere('to_node_id', $nodeId))
+                    ->lockForUpdate()->get();
+                $this->refuseUnremovable($request, $eventPlan, $node, ...$connections->all());
+                EventPlanConnection::whereIn('record_id', $connections->modelKeys())->delete();
+                $node->delete();
+            });
 
             return $this->successResponse(['message' => 'Node deleted successfully']);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -1299,9 +1302,9 @@ class EventPlanningController extends BaseController
 
             // Same rule as storeNode: every record must exist in the plan's partition and be
             // readable by the caller (nodes resolve and display the record). All or nothing.
-            $user = $this->getAuthenticatedUser($request);
+            $records = new LinkedRecords($this->getAuthenticatedUser($request));
             foreach ($nodes as $i => $nodeData) {
-                if (! $this->canLinkEntity($nodeData['entity_type'], $nodeData['entity_id'], $eventPlan->partition_id, $user)) {
+                if (! $records->canLink($nodeData['entity_type'], $nodeData['entity_id'], $eventPlan->partition_id)) {
                     return $this->errorResponse("Entity not found (nodes.{$i})", 404);
                 }
             }
@@ -1431,7 +1434,7 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Both nodes must belong to this event plan', 422);
             }
 
-            $connection = EventPlanConnection::create([
+            $connection = new EventPlanConnection([
                 'record_id' => Str::uuid()->toString(),
                 'partition_id' => $eventPlan->partition_id,
                 'event_plan_id' => $eventPlanId,
@@ -1448,6 +1451,8 @@ class EventPlanningController extends BaseController
                 'relationship_label' => $data['relationship_label'] ?? null,
                 'notes' => $data['notes'] ?? null,
             ]);
+            $this->writableOrRefuse($request, $connection, $connection->only(LinkedRecords::CONNECTION_TEXT));
+            $connection->save();
 
             return $this->successResponse(['connection' => $connection], 201);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -1498,9 +1503,9 @@ class EventPlanningController extends BaseController
             // under the connection's row lock, written into the locked row: a connection deleted since the read
             // above (on its own or with its plan) is refused and nothing is written (the change went into the
             // deleted row, a 200) (D8C-R, DECISIONS-8C); the answer carries the row as saved
-            $connection = DB::transaction(function () use ($connection, $validated): EventPlanConnection {
+            $connection = DB::transaction(function () use ($request, $connection, $validated): EventPlanConnection {
                 $locked = $connection->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Connection not found', 404));
-                $locked->update($validated);
+                $locked->update($this->writableOrRefuse($request, $locked, $validated));
 
                 return $locked;
             });
@@ -1539,7 +1544,12 @@ class EventPlanningController extends BaseController
                 return $this->errorResponse('Connection not found', 404);
             }
 
-            $connection->delete();
+            // under its row lock: the text the caller is asked for is the text that goes
+            DB::transaction(function () use ($request, $eventPlan, $connection): void {
+                $locked = $connection->lockIfLive() ?? throw new HttpResponseException($this->errorResponse('Connection not found', 404));
+                $this->refuseUnremovable($request, $eventPlan, $locked);
+                $locked->delete();
+            });
 
             return $this->successResponse(['message' => 'Connection deleted successfully']);
         } catch (\Illuminate\Validation\ValidationException $e) {
@@ -3158,89 +3168,18 @@ class EventPlanningController extends BaseController
     /**
      * Every success response of this controller (and its RelationshipControllerTrait routes)
      * passes here, so the linked records the caller may not read are left out before anything is
-     * serialised, whichever endpoint returns them (see hideUnreadableLinks).
+     * serialised, whichever endpoint returns them (see LinkedRecords).
      *
      * @param array<string, mixed> $additional
      */
     protected function successResponse(mixed $result = null, int $code = 200, array $additional = []): JsonResponse
     {
         $user = request()->attributes->get('authenticated_user') ?? Auth::user();
-        if ($user instanceof IdentityUserContract && ! $user->isSystemUser()) {
-            $this->hideUnreadableLinks($result, $user);
+        if ($user instanceof IdentityUserContract) {
+            (new LinkedRecords($user))->hideUnreadable($result);
         }
 
         return parent::successResponse($result, $code, $additional);
-    }
-
-    /**
-     * Take out of a response the records a plan links to that $user may not read (core
-     * RecordAccess: owner, partition admin, system user, public, live share): a plan's budget, a
-     * seat's person, a seat plan's floor-plan file and a canvas node's linked record (all of them
-     * reported 2026-11-29). The links themselves (budget_id, person_id, floor_plan_image_id,
-     * entity_id) stay. The write-time checks (LinkedRecordRules, canLinkEntity) stop new links to
-     * unreadable records; this covers links made before them, and records made private since —
-     * as InvoicesController::hideUnreadableBudget() does for an invoice's budget.
-     *
-     * Walks arrays, collections and paginators, so every endpoint is covered. Relations the
-     * models' appended attributes would load anyway (SeatPlan -> tables -> assignments, and an
-     * assignment's person through display_name) are loaded here first, then checked: display_name
-     * lazy-loaded the person and serialised it in full, even where no endpoint asked for it.
-     */
-    private function hideUnreadableLinks(mixed $value, IdentityUserContract $user): void
-    {
-        if ($value instanceof \Illuminate\Contracts\Pagination\Paginator) {
-            $value = $value->items();
-        }
-        if (is_iterable($value)) {
-            foreach ($value as $item) {
-                $this->hideUnreadableLinks($item, $user);
-            }
-
-            return;
-        }
-
-        if ($value instanceof EventPlan) {
-            $budget = $value->relationLoaded('budget') ? $value->getRelation('budget') : null;
-            if ($budget instanceof Model && ! $this->canReadLinked($budget, $user, 'budget')) {
-                $value->setRelation('budget', null);
-            }
-            if ($value->relationLoaded('nodes')) {
-                $this->hideUnreadableLinks($value->getRelation('nodes'), $user);
-            }
-        } elseif ($value instanceof SeatPlan) {
-            $file = $value->relationLoaded('floorPlanImage') ? $value->getRelation('floorPlanImage') : null;
-            if ($file instanceof Model && ! $this->canReadLinked($file, $user, 'file')) {
-                $value->setRelation('floorPlanImage', null);
-            }
-            $value->loadMissing(class_exists(\NewSolari\People\Models\Person::class) ? 'tables.assignments.person' : 'tables.assignments');
-            $this->hideUnreadableLinks($value->getRelation('tables'), $user);
-        } elseif ($value instanceof SeatTable) {
-            $value->loadMissing(class_exists(\NewSolari\People\Models\Person::class) ? 'assignments.person' : 'assignments');
-            $this->hideUnreadableLinks($value->getRelation('assignments'), $user);
-        } elseif ($value instanceof SeatAssignment) {
-            if ($value->person_id) {
-                if (! class_exists(\NewSolari\People\Models\Person::class)) {
-                    $value->setRelation('person', null); // nothing to load (and display_name would throw)
-                } else {
-                    $value->loadMissing('person');
-                    $person = $value->getRelation('person');
-                    if ($person instanceof Model && ! $this->canReadLinked($person, $user, 'person')) {
-                        $value->setRelation('person', null); // display_name falls back to guest_name
-                    }
-                }
-            }
-        } elseif ($value instanceof EventPlanNode) {
-            $entity = $value->resolveEntity();
-            if ($entity !== null && ! $this->canReadLinked($entity, $user, (string) $value->entity_type)) {
-                $value->hideLinkedEntity();
-            }
-        }
-    }
-
-    /** Whether $user may read a record a plan links to; files also name their owner in uploaded_by. */
-    private function canReadLinked(Model $record, IdentityUserContract $user, string $type): bool
-    {
-        return RecordAccess::canRead($record, $user, $type === 'file' ? ['uploaded_by', 'created_by'] : ['created_by']);
     }
 
     /** The calendar for this request's user: linked records they cannot read stay off it. */
@@ -3251,65 +3190,33 @@ class EventPlanningController extends BaseController
             return new CalendarService();
         }
 
-        return new CalendarService(fn (object $entity, EventPlanNode $node): bool => $entity instanceof Model
-            && $this->canReadLinked($entity, $user, (string) $node->entity_type));
+        $records = new LinkedRecords($user);
+
+        return new CalendarService(static fn (object $entity, EventPlanNode $node): bool => $entity instanceof Model
+            && $records->canRead($entity, (string) $node->entity_type));
+    }
+
+    /** A 403 unless this request's user may take every one of these off the plan (LinkedRecords::removable()). */
+    private function refuseUnremovable(Request $request, EventPlan $plan, EventPlanNode|EventPlanConnection ...$rows): void
+    {
+        $records = new LinkedRecords($this->getAuthenticatedUser($request));
+        foreach ($rows as $row) {
+            if (! $records->removable($plan, $row)) {
+                throw new HttpResponseException($this->errorResponse('You do not have access to what is written about this entity', 403));
+            }
+        }
     }
 
     /**
-     * Tables behind StoreNodeRequest's entity types. The event-planning service installs only
-     * a few of those modules, so their models are not loadable here, but every table is in
-     * the shared database.
+     * What of $fields this request's user may write to a node or connection (LinkedRecords::writable());
+     * a 403 when they wrote text where they are not shown it.
+     *
+     * @param array<string, mixed> $fields
+     * @return array<string, mixed>
      */
-    private const LINKABLE_TABLES = [
-        'person' => 'people', 'place' => 'places', 'event' => 'events', 'note' => 'notes', 'task' => 'tasks',
-        'file' => 'files', 'entity' => 'entities', 'inventory_object' => 'inventory_objects', 'budget' => 'budgets',
-        'invoice' => 'invoices', 'tag' => 'tags', 'hypothesis' => 'hypotheses', 'motive' => 'motives',
-    ];
-
-    /**
-     * Whether $user may put the record on a plan in $partitionId: it exists there, is not
-     * deleted, and the user is a system user, the partition's admin, its creator, it is
-     * public, or it is shared with them (the owning modules' read rule).
-     */
-    private function canLinkEntity(string $type, string $id, string $partitionId, IdentityUserContract $user): bool
+    private function writableOrRefuse(Request $request, EventPlanNode|EventPlanConnection $row, array $fields): array
     {
-        $table = self::LINKABLE_TABLES[$type] ?? null;
-        if (! $table || ! \Illuminate\Support\Facades\Schema::hasTable($table)) {
-            return false;
-        }
-        $columns = \Illuminate\Support\Facades\Schema::getColumnListing($table);
-        $query = \Illuminate\Support\Facades\DB::table($table)->where('record_id', $id);
-        if (in_array('partition_id', $columns, true)) {
-            $query->where('partition_id', $partitionId);
-        }
-        if (in_array('deleted', $columns, true)) {
-            $query->where('deleted', 0);
-        }
-        if (! $user->isSystemUser() && ! $user->isPartitionAdmin($partitionId)) {
-            $shares = \Illuminate\Support\Facades\Schema::hasTable('record_shares');
-            $query->where(function ($q) use ($columns, $user, $type, $table, $shares) {
-                $q->whereRaw('1 = 0');
-                if (in_array('created_by', $columns, true)) {
-                    $q->orWhere('created_by', $user->getRecordId());
-                }
-                if (in_array('is_public', $columns, true)) {
-                    $q->orWhere('is_public', 1);
-                }
-                // shared with the user (Shareable::userHasShareAccess: shareable_type is the
-                // morph alias, which is this entity_type key; any live share allows 'view')
-                if ($shares) {
-                    $q->orWhereExists(function ($s) use ($user, $type, $table) {
-                        $s->from('record_shares')
-                            ->whereColumn('record_shares.shareable_id', "{$table}.record_id")
-                            ->where('record_shares.shareable_type', $type)
-                            ->where('record_shares.shared_with_user_id', $user->getRecordId())
-                            ->where('record_shares.deleted', 0)
-                            ->where(fn ($e) => $e->whereNull('record_shares.expires_at')->orWhere('record_shares.expires_at', '>', now()));
-                    });
-                }
-            });
-        }
-
-        return $query->exists();
+        return (new LinkedRecords($this->getAuthenticatedUser($request)))->writable($row, $fields)
+            ?? throw new HttpResponseException($this->errorResponse('You do not have access to what is written about this entity', 403));
     }
 }

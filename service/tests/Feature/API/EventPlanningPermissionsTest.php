@@ -135,6 +135,7 @@ class EventPlanningPermissionsTest extends TestCase
             ->flatMap(fn ($route) => $route->middleware())
             ->filter(fn ($middleware) => is_string($middleware) && str_starts_with($middleware, 'permission:'))
             ->map(fn ($middleware) => substr($middleware, strlen('permission:')))
+            ->reject(fn ($name) => $name === 'events.create') // the events app's own, which its migration creates (generating makes events)
             ->merge((new EventPlanningPlugin)->getPermissions())
             ->unique()->sort()->values()->all();
 

@@ -66,6 +66,30 @@ class SeatAssignment extends BaseEntity
         'display_name',
     ];
 
+    /** What is written about the guest who sits there; the guest's name is the plan's own. */
+    public const GUEST_DETAILS = ['guest_email', 'dietary_requirements', 'accessibility_needs', 'notes'];
+
+    /** Set by hideGuestDetails(). */
+    protected bool $guestDetailsHidden = false;
+
+    /**
+     * Leave what is written about the guest out of this assignment's serialisation, for a viewer who may
+     * neither read the person they are nor change the plan (LinkedRecords::hideUnreadable()).
+     */
+    public function hideGuestDetails(): void
+    {
+        $this->guestDetailsHidden = true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    #[\Override]
+    public function attributesToArray(): array
+    {
+        return ($this->guestDetailsHidden ? array_fill_keys(self::GUEST_DETAILS, null) : []) + parent::attributesToArray();
+    }
+
     /**
      * Get the table that owns this assignment.
      *

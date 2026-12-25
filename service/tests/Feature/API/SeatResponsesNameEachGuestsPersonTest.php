@@ -19,7 +19,7 @@ use Tests\TestCase;
 /**
  * Every seat in a seat plan or table response carries its person: the seated person (when the
  * caller may read them), null for a guest without one - in the seat plan list and in a table
- * update's answer alike (EventPlanningController::hideUnreadableLinks() loads them before it
+ * update's answer alike (LinkedRecords::hideUnreadable() loads them before it
  * checks them; MUT8-INV, 2026-12-08: mutation testing found the guests' key unchecked).
  */
 class SeatResponsesNameEachGuestsPersonTest extends TestCase

@@ -3,6 +3,7 @@
 namespace NewSolari\EventPlanning\Models;
 
 use NewSolari\Core\Entity\BaseEntity;
+use NewSolari\EventPlanning\Support\LinkedRecords;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class EventPlanConnection extends BaseEntity
@@ -86,6 +87,27 @@ class EventPlanConnection extends BaseEntity
      * Anchor sides
      */
     public const SIDES = ['top', 'right', 'bottom', 'left'];
+
+    /** Set by hideRelationship(). */
+    protected bool $relationshipHidden = false;
+
+    /**
+     * Leave what is written about the relationship out of this connection's serialisation, for a viewer
+     * who may not read the record at one of its ends (LinkedRecords::hideUnreadable()).
+     */
+    public function hideRelationship(): void
+    {
+        $this->relationshipHidden = true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    #[\Override]
+    public function attributesToArray(): array
+    {
+        return ($this->relationshipHidden ? array_fill_keys(LinkedRecords::CONNECTION_TEXT, null) : []) + parent::attributesToArray();
+    }
 
     /**
      * Get the parent event plan

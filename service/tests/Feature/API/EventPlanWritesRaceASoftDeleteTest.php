@@ -70,6 +70,7 @@ class EventPlanWritesRaceASoftDeleteTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
         $this->owner = IdentityUser::create([
             'record_id' => 'user-ep-wr-owner', 'partition_id' => $this->partition->record_id, 'username' => 'epwrowner',
             'email' => 'epwrowner@example.com', 'password_hash' => 'password', 'is_active' => true,
@@ -82,6 +83,8 @@ class EventPlanWritesRaceASoftDeleteTest extends TestCase
             'created_by' => $this->owner->record_id])->record_id;
         $nodes = [];
         foreach (['a', 'b'] as $name) {
+            DB::table('people')->insert(['record_id' => "person-ep-wr-{$name}", 'partition_id' => $p, 'first_name' => $name, 'last_name' => 'Guest',
+                'created_by' => $this->owner->record_id, 'created_at' => now(), 'updated_at' => now()]);
             $nodes[$name] = EventPlanNode::create(['partition_id' => $p, 'event_plan_id' => $plan, 'entity_type' => 'person',
                 'entity_id' => "person-ep-wr-{$name}", 'x' => 100, 'y' => 100, 'label_override' => 'Old'])->record_id;
         }

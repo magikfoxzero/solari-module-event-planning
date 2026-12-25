@@ -49,6 +49,8 @@ class RecurringPatternGenerateTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
+        $this->mayDeleteEvents($group);
         $this->planner = IdentityUser::create([
             'record_id' => 'user-ep-gen-planner', 'partition_id' => $this->partition->record_id,
             'username' => 'epgenplanner', 'email' => 'epgenplanner@example.com', 'password_hash' => 'password', 'is_active' => true,
@@ -144,7 +146,7 @@ class RecurringPatternGenerateTest extends TestCase
         $otherPlanId = RecurringEventPattern::findOrFail($otherPatternId)->event_plan_id;
         $this->as()->postJson("/api/event-plans/{$otherPlanId}/recurring-patterns/{$otherPatternId}/generate", ['limit' => 2])->assertOk();
 
-        $deleted = app(EventInstanceGeneratorService::class)->deleteGeneratedEvents(RecurringEventPattern::findOrFail($patternId));
+        $deleted = app(EventInstanceGeneratorService::class)->deleteGeneratedEvents(RecurringEventPattern::findOrFail($patternId), null, $this->planner);
 
         $this->assertSame(4, $deleted);
         $this->assertSame(0, DB::table('events')->where('source_pattern_id', $patternId)->where('deleted', false)->count());
@@ -153,7 +155,7 @@ class RecurringPatternGenerateTest extends TestCase
         $this->assertSame(2, DB::table('events')->where('source_pattern_id', $otherPatternId)->where('deleted', false)->count());
         $this->assertSame(2, DB::table('event_plan_nodes')->where('event_plan_id', $otherPlanId)->where('entity_type', 'event')->count());
         // and a second run finds nothing left to delete
-        $this->assertSame(0, app(EventInstanceGeneratorService::class)->deleteGeneratedEvents(RecurringEventPattern::findOrFail($patternId)));
+        $this->assertSame(0, app(EventInstanceGeneratorService::class)->deleteGeneratedEvents(RecurringEventPattern::findOrFail($patternId), null, $this->planner));
     }
 
     /** @return list<string> the days of the pattern's live (not deleted) events, oldest first, with repeats */

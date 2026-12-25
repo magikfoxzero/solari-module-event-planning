@@ -71,7 +71,7 @@ class PartitionHeaderIsolationTest extends TestCase
         file_put_contents($publicKeyPath, openssl_pkey_get_details($key)['key']);
         config([
             'services.identity.endpoint' => null,
-            'jwt.oidc.public_key_path' => $publicKeyPath,
+            'jwt.oidc.public_key_paths' => $publicKeyPath,
             'jwt.oidc.issuer' => 'https://auth.test.local',
         ]);
     }
@@ -83,7 +83,7 @@ class PartitionHeaderIsolationTest extends TestCase
             'iss' => 'https://auth.test.local', 'aud' => 'solari', 'iat' => $now, 'nbf' => $now, 'exp' => $now + 3600,
             'jti' => (string) Str::uuid(), 'sid' => bin2hex(random_bytes(16)), // a session token carries its sid
             'sub' => $this->user->record_id, 'partition_id' => $this->user->partition_id,
-        ], $this->privateKey, 'RS256', 'test-key');
+        ], $this->privateKey, 'RS256', \NewSolari\Core\Crypto\TokenKey::fromPem($this->privateKey)->id);
 
         return $this->withHeaders(array_merge(['Authorization' => 'Bearer '.$token], $headers))
             ->postJson('/api/event-plans', [

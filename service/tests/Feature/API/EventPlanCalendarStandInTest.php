@@ -31,7 +31,7 @@ use Tests\TestCase;
  *  - the default calendar (no entity types asked for) shows events and tasks only, not an invoice;
  *  - a date field stored as text (no date cast) is read: the record is on its day;
  *  - a system user's calendar is not filtered (calendarFor(): as every response for them, successResponse() leaves
- *    hideUnreadableLinks() out): a linked record whose own rule (ConstrainsRecordAccess) refuses every reader is
+ *    LinkedRecords::hideUnreadable() out): a linked record whose own rule (ConstrainsRecordAccess) refuses every reader is
  *    on it, while the plan's owner, filtered, does not get it.
  */
 class EventPlanCalendarStandInTest extends TestCase

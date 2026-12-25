@@ -17,7 +17,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
 /**
- * The records a plan may link and show (EventPlanningController::canLinkEntity(), canReadLinked(),
+ * The records a plan may link and show (LinkedRecords::canLink(), canRead(),
  * RequireEventPlanWriteAccess; MUT8-INV, 2026-12-08: mutation testing found
  * these cases unchecked):
  *

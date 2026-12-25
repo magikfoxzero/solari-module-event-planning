@@ -21,7 +21,7 @@ use Tests\TestCase;
 /**
  * Whose answer successResponse() prepares: the request's authenticated user (the attribute the
  * authentication sets), and only a user who is not a system user has the answer walked by
- * hideUnreadableLinks(), which loads every guest's person to check it. A system user's seat plan
+ * LinkedRecords::hideUnreadable(), which loads every guest's person to check it. A system user's seat plan
  * list therefore carries what the list loads (tables and guests; a walk-in has no person key),
  * while a member's carries person: null on a walk-in.
  * (Pins the present shape; the difference between the two is noted for the owner.)

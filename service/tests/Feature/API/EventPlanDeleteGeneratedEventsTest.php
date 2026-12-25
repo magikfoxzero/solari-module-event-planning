@@ -51,6 +51,8 @@ class EventPlanDeleteGeneratedEventsTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
+        $this->mayDeleteEvents($group);
         $this->planner = $this->user('planner');
         $this->member = $this->user('member');
         $this->outsider = $this->user('outsider'); // in the partition, in no group: no permissions

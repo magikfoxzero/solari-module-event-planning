@@ -58,6 +58,8 @@ class EventPlanSeatInvariantsTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
+        $this->mayDeleteEvents($group);
         $this->planner = IdentityUser::create([
             'record_id' => 'user-ep-inv', 'partition_id' => $this->partition->record_id,
             'username' => 'epinv', 'email' => 'epinv@example.com', 'password_hash' => 'password', 'is_active' => true,

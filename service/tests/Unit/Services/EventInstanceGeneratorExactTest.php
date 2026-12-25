@@ -30,17 +30,20 @@ class EventInstanceGeneratorExactTest extends TestCase
 
     private EventPlan $plan;
 
+    private IdentityUser $user;
+
     protected function setUp(): void
     {
         parent::setUp();
         IdentityPartition::create(['record_id' => self::P, 'name' => 'Gen', 'description' => 't']);
-        $user = IdentityUser::create([
+        $this->user = IdentityUser::create([
             'record_id' => 'user-ep-gen-exact', 'partition_id' => self::P, 'username' => 'epgenexact',
             'email' => 'epgenexact@example.com', 'password_hash' => 'password', 'is_active' => true,
         ]);
+        $this->mayDeleteEvents($this->user);
         $this->plan = EventPlan::create([
             'record_id' => 'ep-gen-exact', 'partition_id' => self::P, 'title' => 'Gen', 'status' => 'planning',
-            'timezone' => 'UTC', 'created_by' => $user->record_id,
+            'timezone' => 'UTC', 'created_by' => $this->user->record_id,
         ]);
     }
 
@@ -157,7 +160,7 @@ class EventInstanceGeneratorExactTest extends TestCase
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Recurring pattern pat-gen-noplan2 has no event plan');
-        (new EventInstanceGeneratorService)->deleteGeneratedEvents($pattern, Carbon::parse('2099-01-02 09:00:00', 'UTC'));
+        (new EventInstanceGeneratorService)->deleteGeneratedEvents($pattern, Carbon::parse('2099-01-02 09:00:00', 'UTC'), $this->user);
     }
 
     public function test_delete_from_a_moment_keeps_the_timed_events_that_started_before_it(): void
@@ -167,7 +170,7 @@ class EventInstanceGeneratorExactTest extends TestCase
         $service->generateFromPattern($pattern, 3, null, false);
 
         // 2099-01-01 10:00 started before 2099-01-02 09:00; the 2nd's and the 3rd's had not
-        $this->assertSame(2, $service->deleteGeneratedEvents($pattern, Carbon::parse('2099-01-02 09:00:00', 'UTC')));
+        $this->assertSame(2, $service->deleteGeneratedEvents($pattern, Carbon::parse('2099-01-02 09:00:00', 'UTC'), $this->user));
         $this->assertSame(['2099-01-01'], Event::where('source_pattern_id', 'pat-gen-delete')->where('deleted', false)->get()
             ->map(fn (Event $e): string => $e->start_date->format('Y-m-d'))->all());
     }

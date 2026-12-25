@@ -18,7 +18,7 @@ use Tests\TestCase;
 
 /**
  * The seating actions' own loads. For a user who is not a system user the controller's
- * successResponse (hideUnreadableLinks) loads every answered table's guests and their people
+ * successResponse (LinkedRecords::hideUnreadable()) loads every answered table's guests and their people
  * anyway, so only a system user, whom it skips, gets exactly what the actions load: a walk-in
  * with its person key (null) after a seat-position change, a reset, the preset, and in a shown
  * seat plan. The seat plan list reads the tables and guests of all its plans at once, and a

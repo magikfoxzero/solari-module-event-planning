@@ -402,6 +402,17 @@ describe('eventPlanningStore', () => {
       expect(useEventPlanningStore.getState().nodes).toEqual([updatedNode]);
     });
 
+    it('keeps a restricted node once and as it is shown when its move is answered with it', async () => {
+      const restricted = makeNode({ record_id: 'node-1', event_plan_id: 'ep-1', label_override: null, notes: null, display_label: 'Person' });
+      const other = makeNode({ record_id: 'node-2', event_plan_id: 'ep-1' });
+      useEventPlanningStore.setState({ nodes: [restricted, other] });
+      vi.mocked(eventPlanningApi.updateNode).mockResolvedValue({ ...restricted, x: 200, y: 300 });
+
+      expect(await useEventPlanningStore.getState().updateNode('ep-1', 'node-1', { x: 200, y: 300 })).toBe(true);
+
+      expect(useEventPlanningStore.getState().nodes).toEqual([{ ...restricted, x: 200, y: 300 }, other]);
+    });
+
     it('should delete node and associated connections', async () => {
       const node1 = makeNode({
         record_id: 'node-1',

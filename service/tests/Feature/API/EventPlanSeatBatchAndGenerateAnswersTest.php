@@ -52,6 +52,7 @@ class EventPlanSeatBatchAndGenerateAnswersTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
         $this->owner = IdentityUser::create([
             'record_id' => 'user-ep-sbg-owner',
             'partition_id' => $this->partition->record_id,

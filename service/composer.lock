@@ -2828,7 +2828,12 @@
                 "laravel/framework": "^13.0",
                 "php": "^8.5"
             },
-            "default-branch": true,
+            "conflict": {
+                "guzzlehttp/guzzle": ">=8.0"
+            },
+            "suggest": {
+                "aws/aws-sdk-php": "For anchor logs in an S3 bucket (SOLARI_ANCHOR_STORE=s3); blocknotes requires it"
+            },
             "type": "library",
             "extra": {
                 "laravel": {
@@ -2847,6 +2852,7 @@
                     "NewSolari\\Core\\Tests\\": "tests/"
                 }
             },
+            "default-branch": true,
             "license": [
                 "proprietary"
             ],
@@ -2854,9 +2860,6 @@
             "support": {
                 "source": "https://github.com/magikfoxzero/solari-core/tree/main",
                 "issues": "https://github.com/magikfoxzero/solari-core/issues"
-            },
-            "conflict": {
-                "guzzlehttp/guzzle": ">=8.0"
             }
         },
         {

@@ -4,6 +4,8 @@ namespace NewSolari\EventPlanning\Models;
 
 use NewSolari\Core\Entity\BaseEntity;
 use NewSolari\Core\Entity\Models\EntityTypeRegistry;
+use NewSolari\EventPlanning\Support\LinkedRecords;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -11,6 +13,8 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 
 class EventPlanNode extends BaseEntity
 {
+    use DetectsConcurrencyErrors;
+
     protected $table = 'event_plan_nodes';
     protected $primaryKey = 'record_id';
     public $incrementing = false;
@@ -124,17 +128,27 @@ class EventPlanNode extends BaseEntity
 
     /**
      * Set by hideLinkedEntity(): the viewer may not read the linked record, so the node resolves
-     * nothing (resolved_entity null, display_label only its own label_override or the type).
+     * nothing (resolved_entity null) and serialises what is written about it as null (display_label
+     * is its type).
      */
     protected bool $linkedEntityHidden = false;
 
     /**
      * Leave the linked record out of this node's serialisation, for a viewer who may not read it
-     * (EventPlanningController::hideUnreadableLinks). The node itself and its entity_id stay.
+     * (LinkedRecords::hideUnreadable()). The node itself and its entity_id stay.
      */
     public function hideLinkedEntity(): void
     {
         $this->linkedEntityHidden = true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    #[\Override]
+    public function attributesToArray(): array
+    {
+        return ($this->linkedEntityHidden ? array_fill_keys(LinkedRecords::NODE_TEXT, null) : []) + parent::attributesToArray();
     }
 
     /**
@@ -159,6 +173,9 @@ class EventPlanNode extends BaseEntity
 
             return $entity instanceof Model ? $entity : null;
         } catch (\Exception $e) {
+            if ($this->causedByConcurrencyError($e)) {
+                throw $e; // asked inside a write's transaction, which a deadlock has rolled back (R19)
+            }
             return null;
         }
     }
@@ -188,7 +205,7 @@ class EventPlanNode extends BaseEntity
      */
     public function getDisplayLabelAttribute(): string
     {
-        if ($this->label_override) {
+        if ($this->label_override && ! $this->linkedEntityHidden) {
             return $this->label_override;
         }
 

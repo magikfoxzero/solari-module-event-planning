@@ -112,6 +112,7 @@ class RecurringEventGenerationPropertyTest extends PropertyTestCase
             'record_id' => 'user-ep-pbt-gen', 'partition_id' => $this->partitionId,
             'username' => 'eppbtgen', 'email' => 'eppbtgen@example.com', 'password_hash' => 'password', 'is_active' => true,
         ]);
+        $this->mayDeleteEvents($this->planner);
     }
 
     protected function tearDown(): void
@@ -456,7 +457,7 @@ class RecurringEventGenerationPropertyTest extends PropertyTestCase
         $service = new EventInstanceGeneratorService();
         $service->generateFromPattern($pattern, 1, null, true);
 
-        $deleted = $service->deleteGeneratedEvents($pattern, $from, $this->planner->record_id);
+        $deleted = $service->deleteGeneratedEvents($pattern, $from, $this->planner);
         $this->assertSame($deleted, (int) DB::table('events')->where('source_pattern_id', $pattern->record_id)->value('deleted'));
         DB::table('events')->delete();
         DB::table('event_plan_nodes')->delete();
@@ -652,7 +653,7 @@ class RecurringEventGenerationPropertyTest extends PropertyTestCase
                         : Carbon::createFromFormat('U.u', sprintf('%d.%06d', $seconds, $micro))->setTimezone($fromZone === 'plan' ? $zone : $fromZone);
                     $label = 'case '.self::show($case).', from '.($from === null ? 'null' : $from->format('Y-m-d H:i:s.u P'));
 
-                    $deleted = $service->deleteGeneratedEvents($pattern, $from, $this->planner->record_id);
+                    $deleted = $service->deleteGeneratedEvents($pattern, $from, $this->planner);
 
                     $want = 0;
                     foreach ($rows as $row) {

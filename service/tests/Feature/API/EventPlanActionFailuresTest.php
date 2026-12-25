@@ -141,6 +141,7 @@ class EventPlanActionFailuresTest extends TestCase
             ]);
             $group->assignPermission($permission->record_id);
         }
+        $this->mayCreateEvents($group);
         $this->owner = IdentityUser::create([
             'record_id' => 'user-ep-fail-owner',
             'partition_id' => $this->partition->record_id,

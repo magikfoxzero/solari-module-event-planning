@@ -16,8 +16,8 @@ use NewSolari\EventPlanning\Models\EventPlan;
  * so a link to a colleague's private budget, person or file handed it to the caller in full
  * (reproduced 2026-11-29).
  *
- * Table mode: the event-planning service installs the budgets/people/files packages for tests
- * only, so their models are not guaranteed here, but every table is in the shared database.
+ * Table mode: the rule reads the record's row, so it needs neither the module enabled nor its model;
+ * every table is in the shared database, and composer.json requires the packages that make them.
  * The share types are the morph aliases record_shares uses for each.
  */
 final class LinkedRecordRules
